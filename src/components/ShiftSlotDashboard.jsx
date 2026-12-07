@@ -1,0 +1,516 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowRight,
+  Bell,
+  Bot,
+  CheckCircle2,
+  Clock,
+  FastForward,
+  Fuel,
+  Play,
+  PlusCircle,
+  ShieldAlert,
+  Sparkles,
+  Timer,
+} from 'lucide-react';
+import { formatShortTime, formatWib, getRemainingInfo } from '../utils/format';
+
+export default function ShiftSlotDashboard({
+  stos,
+  slots,
+  findings,
+  telegramLogs = [],
+  onOpenSlot,
+  onOpenOm,
+  onOpenTelegram,
+  onOpenMaster,
+  onRefresh,
+  role,
+}) {
+  const [filter, setFilter] = useState('ALL');
+  const [selectedStoId, setSelectedStoId] = useState('ALL');
+  const [startingShift, setStartingShift] = useState(false);
+  const [simulatingId, setSimulatingId] = useState(null);
+  const [nowMs, setNowMs] = useState(Date.now());
+
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const openSlotsCount = slots.filter((s) => s.status === 'OPEN').length;
+  const hijauCount = slots.filter((s) => s.status === 'HIJAU').length;
+  const temuanCount = slots.filter((s) => s.status === 'TEMUAN').length;
+  const missedCount = slots.filter((s) => s.status === 'TERLEWAT').length;
+  const activeFindingsCount = findings.filter((f) => f.status !== 'DITUTUP').length;
+  const completedOnTime = hijauCount + temuanCount;
+  const closedDenominator = completedOnTime + missedCount;
+  const slaRate = closedDenominator > 0 ? Math.round((completedOnTime / closedDenominator) * 100) : 100;
+
+  const handleStartShift = async (mode) => {
+    setStartingShift(true);
+    try {
+      await fetch('/api/slots/start-shift', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sto_id: selectedStoId === 'ALL' ? null : Number(selectedStoId),
+          mode,
+        }),
+      });
+      await onRefresh();
+    } finally {
+      setStartingShift(false);
+    }
+  };
+
+  const handleSimulateSla = async (slotId, targetStage) => {
+    setSimulatingId(slotId);
+    try {
+      await fetch(`/api/slots/${slotId}/simulate-sla`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetStage }),
+      });
+      await onRefresh();
+    } finally {
+      setSimulatingId(null);
+    }
+  };
+
+  const filteredSlots = slots.filter((s) => {
+    if (filter !== 'ALL' && s.status !== filter) return false;
+    if (selectedStoId !== 'ALL' && Number(s.sto_id) !== Number(selectedStoId)) return false;
+    return true;
+  });
+
+  const statusMeta = (status) => {
+    switch (status) {
+      case 'OPEN':
+        return {
+          pill: 'bg-sky-50 text-sky-700 ring-sky-200',
+          border: 'border-slate-200 hover:border-sky-300',
+          label: 'SLOT AKTIF',
+        };
+      case 'HIJAU':
+        return {
+          pill: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+          border: 'border-emerald-200/80',
+          label: 'SLOT HIJAU',
+        };
+      case 'TEMUAN':
+        return {
+          pill: 'bg-orange-50 text-orange-700 ring-orange-200',
+          border: 'border-orange-200/80',
+          label: 'ADA TEMUAN',
+        };
+      case 'TERLEWAT':
+        return {
+          pill: 'bg-red-50 text-red-700 ring-red-200',
+          border: 'border-red-200/80',
+          label: 'TERLEWAT',
+        };
+      default:
+        return {
+          pill: 'bg-slate-100 text-slate-700 ring-slate-200',
+          border: 'border-slate-200',
+          label: status,
+        };
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Operational Hero Banner — Electric SIPAS Blue */}
+      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-sky-700 via-sky-600 to-cyan-500 p-6 text-white shadow-lg shadow-sky-900/15">
+        <div className="pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full bg-white/15 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-16 left-1/3 h-48 w-48 rounded-full bg-amber-300/20 blur-3xl" />
+
+        <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/15 px-3 py-1 text-[11px] font-bold text-white">
+              <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+              Alur Shift Otomatis • 12/5 (1x/hari) &amp; 24/7 (3x/hari)
+            </div>
+            <h2 className="text-xl font-extrabold tracking-tight sm:text-2xl">
+              Kepatuhan SLA Patroli STO: <span className="text-amber-200 tabular-nums">{slaRate}%</span>
+            </h2>
+            <p className="max-w-xl text-xs leading-relaxed text-sky-50">
+              Setiap slot memiliki batas submit maksimal <strong>1 jam</strong> dengan <strong>2x reminder</strong>.
+              Jika terlewat, sistem otomatis menginformasikan ke <strong>Korlap</strong>; jika ada temuan, foto
+              real-time dikirim ke <strong>Bot Telegram Tim OM</strong>.
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2.5 rounded-2xl border border-white/25 bg-white/15 p-4 backdrop-blur-xs sm:min-w-[330px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-white">Kontrol Buka Shift</span>
+              <select
+                value={selectedStoId}
+                onChange={(e) => setSelectedStoId(e.target.value)}
+                className="rounded-lg border border-white/30 bg-sky-800/80 px-2.5 py-1 text-xs font-semibold text-white focus:outline-none"
+              >
+                <option value="ALL">Semua STO ({stos.length})</option>
+                {stos.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.code} ({s.operation_mode})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={startingShift || stos.length === 0}
+                onClick={() => handleStartShift('single')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-sky-800 shadow-xs transition hover:bg-sky-50 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" /> Buka 1 Slot
+              </button>
+              <button
+                type="button"
+                disabled={startingShift || stos.length === 0}
+                onClick={() => handleStartShift('full_day')}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 shadow-xs transition hover:bg-amber-300 disabled:opacity-50"
+              >
+                <PlusCircle className="h-3.5 w-3.5" /> Shift Penuh
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* KPI Metric Cards (Click to filter) */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={() => setFilter('OPEN')}
+          className={`group rounded-2xl border border-l-4 border-l-sky-500 bg-gradient-to-br from-sky-50/90 to-white p-4 text-left shadow-2xs transition hover:shadow-md ${filter === 'OPEN' ? 'border-sky-500 ring-2 ring-sky-500/25' : 'border-sky-200/80'
+            }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-sky-900">Slot Aktif (SLA 1 Jam)</span>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-600 text-white shadow-xs">
+              <Timer className="h-4 w-4" />
+            </span>
+          </div>
+          <div className="mt-2 text-2xl font-extrabold text-sky-700 tabular-nums">{openSlotsCount}</div>
+          <div className="mt-1 text-[11px] font-medium text-sky-700/80">Menunggu patroli lapangan</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter('HIJAU')}
+          className={`group rounded-2xl border border-l-4 border-l-emerald-500 bg-gradient-to-br from-emerald-50/90 to-white p-4 text-left shadow-2xs transition hover:shadow-md ${filter === 'HIJAU' ? 'border-emerald-500 ring-2 ring-emerald-500/25' : 'border-emerald-200/80'
+            }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-emerald-900">Simpan, Slot Hijau</span>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
+              <CheckCircle2 className="h-4 w-4" />
+            </span>
+          </div>
+          <div className="mt-2 text-2xl font-extrabold text-emerald-700 tabular-nums">{hijauCount}</div>
+          <div className="mt-1 text-[11px] font-medium text-emerald-700/80">Selesai normal tanpa temuan</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter('TERLEWAT')}
+          className={`group rounded-2xl border border-l-4 border-l-red-500 bg-gradient-to-br from-red-50/90 to-white p-4 text-left shadow-2xs transition hover:shadow-md ${filter === 'TERLEWAT' ? 'border-red-500 ring-2 ring-red-500/25' : 'border-red-200/80'
+            }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-red-900">Terlewat → Info Korlap</span>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-600 text-white shadow-xs">
+              <AlertCircle className="h-4 w-4" />
+            </span>
+          </div>
+          <div className="mt-2 text-2xl font-extrabold text-red-600 tabular-nums">{missedCount}</div>
+          <div className="mt-1 text-[11px] font-medium text-red-700/80">Melewati SLA 1 jam</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenOm}
+          className="group rounded-2xl border border-orange-200/80 border-l-4 border-l-orange-500 bg-gradient-to-br from-orange-50/90 to-white p-4 text-left shadow-2xs transition hover:border-orange-300 hover:shadow-md"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-orange-950">Antrian Tim OM</span>
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-orange-500 text-white shadow-xs">
+              <ShieldAlert className="h-4 w-4" />
+            </span>
+          </div>
+          <div className="mt-2 text-2xl font-extrabold text-orange-600 tabular-nums">{activeFindingsCount}</div>
+          <div className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-orange-700">
+            Buka meja tindak lanjut <ArrowRight className="h-3 w-3" />
+          </div>
+        </button>
+      </div>
+
+      {/* Main Split Grid: Slots + Live Activity Rail */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+        <div className="space-y-4 xl:col-span-8">
+          {/* Filter Tabs */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs text-xs font-semibold">
+              {[
+                { key: 'ALL', label: `Semua (${slots.length})` },
+                { key: 'OPEN', label: `Aktif (${openSlotsCount})` },
+                { key: 'HIJAU', label: `Hijau (${hijauCount})` },
+                { key: 'TEMUAN', label: `Temuan (${temuanCount})` },
+                { key: 'TERLEWAT', label: `Terlewat (${missedCount})` },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  onClick={() => setFilter(tab.key)}
+                  className={`rounded-xl px-3 py-1.5 transition ${filter === tab.key
+                    ? 'bg-sky-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                    }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-xs text-slate-500">
+              Peran: <strong className="text-slate-800">{role}</strong>
+            </span>
+          </div>
+
+          {/* Slot Cards */}
+          {filteredSlots.length === 0 ? (
+            <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-10 text-center">
+              <div className="text-sm font-extrabold text-slate-900">
+                {stos.length === 0 ? 'Data Dimulai dari Nol (Belum Ada STO)' : 'Belum Ada Slot pada Filter Ini'}
+              </div>
+              <p className="mx-auto mt-1.5 max-w-md text-xs text-slate-500">
+                {stos.length === 0
+                  ? 'Tambahkan data STO terlebih dahulu di menu Master STO & Titik, lalu buka shift/slot patroli.'
+                  : 'Klik "Buka 1 Slot" atau "Shift Penuh" di banner atas untuk memulai slot patroli baru.'}
+              </p>
+              {stos.length === 0 && onOpenMaster && (
+                <button
+                  type="button"
+                  onClick={onOpenMaster}
+                  className="mt-4 inline-flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-sky-500"
+                >
+                  <PlusCircle className="h-4 w-4" /> Tambah STO Pertama
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
+              {filteredSlots.map((slot) => {
+                const rem = getRemainingInfo(slot.deadline_at, nowMs);
+                const totalMs = 60 * 60000;
+                const leftMs = Math.max(0, new Date(slot.deadline_at).getTime() - nowMs);
+                const pct =
+                  slot.status === 'OPEN' ? Math.min(100, Math.max(4, Math.round((leftMs / totalMs) * 100))) : 100;
+                const meta = statusMeta(slot.status);
+
+                return (
+                  <div
+                    key={slot.id}
+                    className={`flex flex-col justify-between rounded-2xl border bg-white p-5 shadow-2xs transition hover:shadow-md ${meta.border}`}
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-lg bg-sky-700 px-2.5 py-0.5 font-mono text-[11px] font-bold text-white">
+                            {slot.sto_code}
+                          </span>
+                          <span className="rounded-lg bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                            {slot.operation_mode === '24/7' ? '24/7 • 3x' : '12/5 • 1x'}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium ${slot.has_monthly_tank ? 'bg-cyan-50 text-cyan-800' : 'bg-slate-50 text-slate-500'
+                              }`}
+                          >
+                            <Fuel className="h-3 w-3" />
+                            {slot.has_monthly_tank ? 'Tangki Bln' : 'Harian'}
+                          </span>
+                        </div>
+
+                        <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ring-1 ${meta.pill}`}>
+                          {meta.label}
+                        </span>
+                      </div>
+
+                      <h3 className="mt-3 text-base font-bold text-slate-900">
+                        {slot.sto_name}
+                      </h3>
+                      <div className="text-xs font-medium text-slate-600">{slot.slot_label}</div>
+                      <div className="mt-1 text-[11px] text-slate-400">
+                        Dibuka {formatShortTime(slot.opened_at)} • Batas {formatShortTime(slot.deadline_at)} •{' '}
+                        <span className="text-slate-600 font-medium">{slot.officer_name || '-'}</span>
+                      </div>
+
+                      {slot.status === 'OPEN' && (
+                        <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50/80 p-3">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
+                              <Clock className="h-3.5 w-3.5 text-sky-600" />
+                              Sisa SLA: <span className="font-mono font-bold text-slate-900 tabular-nums">{rem.text}</span>
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${slot.reminder_count >= 2
+                                ? 'bg-red-100 text-red-700'
+                                : slot.reminder_count === 1
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-slate-200/70 text-slate-600'
+                                }`}
+                            >
+                              <Bell className="h-3 w-3" /> Rem {slot.reminder_count}/2
+                            </span>
+                          </div>
+                          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                            <div
+                              className={`h-full rounded-full transition-all ${rem.minutesLeft <= 15
+                                ? 'bg-red-500'
+                                : rem.minutesLeft <= 30
+                                  ? 'bg-amber-500'
+                                  : 'bg-gradient-to-r from-sky-500 to-cyan-400'
+                                }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {slot.status === 'TERLEWAT' && (
+                        <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+                          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                          <span>
+                            Melewati batas 1 jam (Rem {slot.reminder_count}/2).{' '}
+                            <strong>Info terkirim ke Korlap ({slot.korlap_name}).</strong>
+                          </span>
+                        </div>
+                      )}
+
+                      {slot.status === 'HIJAU' && (
+                        <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs font-medium text-emerald-800">
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                          <span>Tepat waktu ({formatShortTime(slot.submitted_at)}) • Normal, slot hijau.</span>
+                        </div>
+                      )}
+
+                      {slot.status === 'TEMUAN' && (
+                        <div className="mt-3 rounded-xl border border-orange-200 bg-orange-50/80 p-3 text-xs text-orange-900">
+                          Submit {formatShortTime(slot.submitted_at)} dengan temuan — diteruskan ke Bot Telegram Tim OM.
+                        </div>
+                      )}
+                    </div>
+
+                    {slot.status === 'OPEN' && (
+                      <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => onOpenSlot(slot.id)}
+                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-600 to-cyan-500 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:from-sky-500 hover:to-cyan-400"
+                        >
+                          Buka Form Slot Patroli <ArrowRight className="h-3.5 w-3.5" />
+                        </button>
+
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                          <span className="inline-flex items-center gap-1 font-medium text-slate-400">
+                            <FastForward className="h-3 w-3" /> Simulasi SLA:
+                          </span>
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              disabled={simulatingId === slot.id}
+                              onClick={() => handleSimulateSla(slot.id, 'reminder_1')}
+                              className="rounded-lg border border-amber-200 bg-amber-50 px-2 py-0.5 font-semibold text-amber-800 hover:bg-amber-100"
+                            >
+                              +31m
+                            </button>
+                            <button
+                              type="button"
+                              disabled={simulatingId === slot.id}
+                              onClick={() => handleSimulateSla(slot.id, 'reminder_2')}
+                              className="rounded-lg border border-orange-200 bg-orange-50 px-2 py-0.5 font-semibold text-orange-800 hover:bg-orange-100"
+                            >
+                              +51m
+                            </button>
+                            <button
+                              type="button"
+                              disabled={simulatingId === slot.id}
+                              onClick={() => handleSimulateSla(slot.id, 'expired')}
+                              className="rounded-lg border border-red-200 bg-red-50 px-2 py-0.5 font-semibold text-red-700 hover:bg-red-100"
+                            >
+                              &gt;1j (Korlap)
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Right Rail: Live Pulse Telegram & Korlap */}
+        <aside className="space-y-4 xl:col-span-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                  <Bot className="h-4 w-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">Pulse Bot Telegram &amp; Korlap</h3>
+                  <p className="text-[11px] text-slate-500">Notifikasi real-time terbaru</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenTelegram}
+                className="text-xs font-bold text-sky-600 hover:text-sky-700"
+              >
+                Lihat Semua
+              </button>
+            </div>
+
+            <div className="mt-3 space-y-2.5">
+              {telegramLogs.slice(0, 5).map((log) => (
+                <div
+                  key={log.id}
+                  className={`rounded-xl border p-3 text-xs ${log.recipient_role === 'KORLAP'
+                    ? 'border-amber-200/80 bg-amber-50/40'
+                    : 'border-sky-200/70 bg-sky-50/30'
+                    }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${log.recipient_role === 'KORLAP'
+                        ? 'bg-amber-600 text-white'
+                        : 'bg-sky-600 text-white'
+                        }`}
+                    >
+                      {log.recipient_role} • {log.event_type.replace(/_/g, ' ')}
+                    </span>
+                    {log.sto_code && (
+                      <span className="font-mono text-[10px] font-bold text-slate-600">{log.sto_code}</span>
+                    )}
+                  </div>
+                  <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-slate-700">
+                    {log.message_text.replace(/\*/g, '')}
+                  </p>
+                  <div className="mt-1 text-[10px] text-slate-400">{formatWib(log.created_at)}</div>
+                </div>
+              ))}
+              {telegramLogs.length === 0 && (
+                <p className="py-6 text-center text-xs text-slate-400">Belum ada notifikasi Bot Telegram.</p>
+              )}
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

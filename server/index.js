@@ -1,0 +1,957 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import express from 'express';
+import cors from 'cors';
+import { db, initSchema, seedInitialData, ensureDefaultPointsForSto } from './db.js';
+import { IS_VERCEL, UPLOADS_DIR, ensureDirectories, validateGpsReading, saveBase64Photo, formatWibTime } from './utils.js';
+import { dispatchTelegramNotification } from './telegram.js';
+import {
+  syncAllToGoogleSheet,
+  pullMasterFromGoogleSheet,
+  flushOrQueueSheetSync,
+  ensureHydratedFromGoogleSheet,
+  extractSpreadsheetId,
+  testAppsScriptWebhook,
+  getAppsScriptSource,
+} from './gsheetsSync.js';
+
+ensureDirectories();
+initSchema();
+seedInitialData();
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '25mb' }));
+app.use('/uploads', express.static(UPLOADS_DIR));
+
+app.use('/api', async (req, _res, next) => {
+  if (req.path !== '/health') {
+    await ensureHydratedFromGoogleSheet();
+  }
+  next();
+});
+
+function getSettingNumber(key, fallback) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  const parsed = Number(row?.value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export async function sweepSlaAndReminders() {
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const rem1Mins = getSettingNumber('reminder_1_minutes', 30);
+  const rem2Mins = getSettingNumber('reminder_2_minutes', 50);
+
+  const openSlots = db
+    .prepare(
+      `SELECT ps.*, s.code AS sto_code, s.name AS sto_name, s.korlap_name, s.assigned_officer
+       FROM patrol_slots ps
+       JOIN stos s ON s.id = ps.sto_id
+       WHERE ps.status = 'OPEN'`
+    )
+    .all();
+
+  for (const slot of openSlots) {
+    const openedMs = new Date(slot.opened_at).getTime();
+    const deadlineMs = new Date(slot.deadline_at).getTime();
+    const elapsedMins = (now.getTime() - openedMs) / 60000;
+
+    if (now.getTime() > deadlineMs) {
+      db.prepare(
+        `UPDATE patrol_slots SET status = 'TERLEWAT', korlap_notified = 1, notes = 'Melewati batas SLA 1 jam' WHERE id = ?`
+      ).run(slot.id);
+
+      await dispatchTelegramNotification({
+        recipientRole: 'KORLAP',
+        eventType: 'SLOT_TERLEWAT',
+        stoId: slot.sto_id,
+        slotId: slot.id,
+        messageText:
+          `⚠️ *SLOT PATROLI TERLEWAT — INFO KORLAP*\n` +
+          `STO: ${slot.sto_code} (${slot.sto_name})\n` +
+          `Slot: ${slot.slot_label}\n` +
+          `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Korlap: ${slot.korlap_name}\n` +
+          `Batas SLA: ${formatWibTime(slot.deadline_at)}\n` +
+          `Status: Tidak submit dalam 1 jam (Reminder terkirim: ${slot.reminder_count}/2).`,
+      });
+      continue;
+    }
+
+    if (elapsedMins >= rem2Mins && slot.reminder_count < 2) {
+      const remaining = Math.max(1, Math.round((deadlineMs - now.getTime()) / 60000));
+      db.prepare(`UPDATE patrol_slots SET reminder_count = 2, last_reminder_at = ? WHERE id = ?`).run(
+        nowIso,
+        slot.id
+      );
+      await dispatchTelegramNotification({
+        recipientRole: 'KORLAP',
+        eventType: 'REMINDER_SLA',
+        stoId: slot.sto_id,
+        slotId: slot.id,
+        messageText:
+          `⏰ *REMINDER 2/2 (TERAKHIR) PATROLI STO*\n` +
+          `STO: ${slot.sto_code} (${slot.sto_name})\n` +
+          `Slot: ${slot.slot_label}\n` +
+          `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Sisa waktu SLA: ±${remaining} menit sebelum slot ditandai TERLEWAT.`,
+      });
+    } else if (elapsedMins >= rem1Mins && slot.reminder_count < 1) {
+      const remaining = Math.max(1, Math.round((deadlineMs - now.getTime()) / 60000));
+      db.prepare(`UPDATE patrol_slots SET reminder_count = 1, last_reminder_at = ? WHERE id = ?`).run(
+        nowIso,
+        slot.id
+      );
+      await dispatchTelegramNotification({
+        recipientRole: 'KORLAP',
+        eventType: 'REMINDER_SLA',
+        stoId: slot.sto_id,
+        slotId: slot.id,
+        messageText:
+          `🔔 *REMINDER 1/2 PATROLI STO*\n` +
+          `STO: ${slot.sto_code} (${slot.sto_name})\n` +
+          `Slot: ${slot.slot_label}\n` +
+          `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Sisa waktu SLA: ±${remaining} menit.`,
+      });
+    }
+  }
+}
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'SIPAS — Sistem Patroli STO', time: new Date().toISOString() });
+});
+
+app.get('/api/dashboard', async (_req, res) => {
+  await sweepSlaAndReminders();
+
+  const stos = db.prepare('SELECT * FROM stos ORDER BY code ASC').all();
+  const points = db.prepare('SELECT * FROM sto_points ORDER BY sto_id, type, id').all();
+  const slots = db
+    .prepare(
+      `SELECT ps.*, s.code AS sto_code, s.name AS sto_name, s.operation_mode, s.has_monthly_tank, s.korlap_name, s.lat AS sto_lat, s.lng AS sto_lng, s.geofence_radius_m
+       FROM patrol_slots ps
+       JOIN stos s ON s.id = ps.sto_id
+       ORDER BY ps.opened_at DESC, ps.id DESC`
+    )
+    .all();
+
+  const findings = db
+    .prepare(
+      `SELECT f.*, s.code AS sto_code, s.name AS sto_name, s.region
+       FROM findings f
+       JOIN stos s ON s.id = f.sto_id
+       ORDER BY f.reported_at DESC, f.id DESC`
+    )
+    .all()
+    .map((f) => ({
+      ...f,
+      photos: JSON.parse(f.photos_json || '[]'),
+    }));
+
+  const telegramLogs = db
+    .prepare(
+      `SELECT tl.*, s.code AS sto_code, s.name AS sto_name
+       FROM telegram_logs tl
+       LEFT JOIN stos s ON s.id = tl.sto_id
+       ORDER BY tl.created_at DESC, tl.id DESC
+       LIMIT 60`
+    )
+    .all()
+    .map((t) => ({
+      ...t,
+      photos: JSON.parse(t.photos_json || '[]'),
+    }));
+
+  const securityLogs = db
+    .prepare(
+      `SELECT sl.*, s.code AS sto_code, s.name AS sto_name
+       FROM security_logs sl
+       LEFT JOIN stos s ON s.id = sl.sto_id
+       ORDER BY sl.created_at DESC, sl.id DESC
+       LIMIT 40`
+    )
+    .all();
+
+  const settingsRows = db.prepare('SELECT key, value FROM settings').all();
+  const settings = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+
+  res.json({
+    serverTime: new Date().toISOString(),
+    stos,
+    points,
+    slots,
+    findings,
+    telegramLogs,
+    securityLogs,
+    settings,
+  });
+});
+
+// --- STO & Reference Points ---
+app.get('/api/stos', (_req, res) => {
+  const stos = db.prepare('SELECT * FROM stos ORDER BY code ASC').all();
+  const points = db.prepare('SELECT * FROM sto_points ORDER BY type, id').all();
+  res.json({ stos, points });
+});
+
+app.post('/api/stos', async (req, res) => {
+  const {
+    code,
+    name,
+    region = 'Witel Regional',
+    operation_mode = '24/7',
+    has_monthly_tank = false,
+    lat = -6.2,
+    lng = 106.8166,
+    geofence_radius_m = 350,
+    assigned_officer = 'Petugas Lapangan',
+    korlap_name = 'Korlap Area',
+  } = req.body || {};
+
+  if (!code || !name) {
+    return res.status(400).json({ error: 'Kode dan Nama STO wajib diisi' });
+  }
+
+  try {
+    const now = new Date().toISOString();
+    const info = db
+      .prepare(
+        `INSERT INTO stos (code, name, region, operation_mode, has_monthly_tank, lat, lng, geofence_radius_m, assigned_officer, korlap_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        code.trim().toUpperCase(),
+        name.trim(),
+        region.trim(),
+        operation_mode === '12/5' ? '12/5' : '24/7',
+        has_monthly_tank ? 1 : 0,
+        Number(lat),
+        Number(lng),
+        Number(geofence_radius_m) || 350,
+        assigned_officer.trim(),
+        korlap_name.trim(),
+        now
+      );
+    const stoId = Number(info.lastInsertRowid);
+    ensureDefaultPointsForSto(stoId);
+    const sto = db.prepare('SELECT * FROM stos WHERE id = ?').get(stoId);
+    const points = db.prepare('SELECT * FROM sto_points WHERE sto_id = ?').all(stoId);
+    await flushOrQueueSheetSync();
+    res.status(201).json({ sto, points });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.patch('/api/stos/:id', async (req, res) => {
+  const stoId = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM stos WHERE id = ?').get(stoId);
+  if (!existing) return res.status(404).json({ error: 'STO tidak ditemukan' });
+
+  const {
+    name = existing.name,
+    region = existing.region,
+    operation_mode = existing.operation_mode,
+    has_monthly_tank = Boolean(existing.has_monthly_tank),
+    geofence_radius_m = existing.geofence_radius_m,
+    assigned_officer = existing.assigned_officer,
+    korlap_name = existing.korlap_name,
+    lat = existing.lat,
+    lng = existing.lng,
+  } = req.body || {};
+
+  db.prepare(
+    `UPDATE stos SET name = ?, region = ?, operation_mode = ?, has_monthly_tank = ?, geofence_radius_m = ?, assigned_officer = ?, korlap_name = ?, lat = ?, lng = ? WHERE id = ?`
+  ).run(
+    name,
+    region,
+    operation_mode === '12/5' ? '12/5' : '24/7',
+    has_monthly_tank ? 1 : 0,
+    Number(geofence_radius_m),
+    assigned_officer,
+    korlap_name,
+    Number(lat),
+    Number(lng),
+    stoId
+  );
+
+  const updated = db.prepare('SELECT * FROM stos WHERE id = ?').get(stoId);
+  await flushOrQueueSheetSync();
+  res.json({ sto: updated });
+});
+
+app.get('/api/stos/:id/points', (req, res) => {
+  const stoId = Number(req.params.id);
+  const sto = db.prepare('SELECT * FROM stos WHERE id = ?').get(stoId);
+  if (!sto) return res.status(404).json({ error: 'STO tidak ditemukan' });
+  ensureDefaultPointsForSto(stoId);
+  const points = db.prepare('SELECT * FROM sto_points WHERE sto_id = ? ORDER BY type, is_default DESC, id ASC').all(stoId);
+  res.json({ sto, points });
+});
+
+app.post('/api/stos/:id/points', async (req, res) => {
+  const stoId = Number(req.params.id);
+  const sto = db.prepare('SELECT * FROM stos WHERE id = ?').get(stoId);
+  if (!sto) return res.status(404).json({ error: 'STO tidak ditemukan' });
+
+  const { type, name, location_room, created_by = 'Petugas Lapangan' } = req.body || {};
+  if (!['sumur', 'EGB', 'IGB'].includes(type)) {
+    return res.status(400).json({ error: 'Tipe grounding harus sumur, EGB, atau IGB' });
+  }
+  if (!location_room || !location_room.trim()) {
+    return res.status(400).json({ error: 'Ruang / posisi titik wajib diisi' });
+  }
+
+  const label = (name && name.trim()) || `${type.toUpperCase()} — ${location_room.trim()}`;
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      'INSERT INTO sto_points (sto_id, type, name, location_room, is_default, created_by, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
+    )
+    .run(stoId, type, label, location_room.trim(), created_by, now);
+
+  const point = db.prepare('SELECT * FROM sto_points WHERE id = ?').get(Number(info.lastInsertRowid));
+  await flushOrQueueSheetSync();
+  res.status(201).json({ point });
+});
+
+app.delete('/api/points/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const point = db.prepare('SELECT * FROM sto_points WHERE id = ?').get(id);
+  if (!point) return res.status(404).json({ error: 'Titik tidak ditemukan' });
+  if (point.is_default) {
+    return res.status(400).json({ error: 'Titik default 1 per tipe tidak dapat dihapus' });
+  }
+  db.prepare('DELETE FROM sto_points WHERE id = ?').run(id);
+  await flushOrQueueSheetSync();
+  res.json({ ok: true });
+});
+
+// --- Shift & Patrol Slots ---
+app.post('/api/slots/start-shift', async (req, res) => {
+  const { sto_id, mode = 'single', slot_label } = req.body || {};
+  const stos = sto_id
+    ? db.prepare('SELECT * FROM stos WHERE id = ?').all(Number(sto_id))
+    : db.prepare('SELECT * FROM stos').all();
+
+  if (stos.length === 0) return res.status(404).json({ error: 'STO tidak ditemukan' });
+
+  const slaMins = getSettingNumber('sla_minutes', 60);
+  const now = new Date();
+  const todayStr = now.toISOString().slice(0, 10);
+  const created = [];
+
+  const insertSlot = db.prepare(`
+    INSERT INTO patrol_slots (sto_id, shift_date, slot_label, slot_number, opened_at, deadline_at, reminder_count, status, officer_name)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 'OPEN', ?)
+  `);
+
+  for (const sto of stos) {
+    ensureDefaultPointsForSto(sto.id);
+    if (mode === 'full_day') {
+      const labels =
+        sto.operation_mode === '12/5'
+          ? ['Slot Harian (12/5)']
+          : ['Shift Pagi (08:00)', 'Shift Sore (16:00)', 'Shift Malam (00:00)'];
+      labels.forEach((lbl, idx) => {
+        const openedAt = new Date(now.getTime() + idx * 1000).toISOString();
+        const deadlineAt = new Date(now.getTime() + slaMins * 60000).toISOString();
+        const info = insertSlot.run(sto.id, todayStr, lbl, idx + 1, openedAt, deadlineAt, sto.assigned_officer);
+        created.push(Number(info.lastInsertRowid));
+      });
+    } else {
+      const existingCount = db
+        .prepare('SELECT COUNT(*) AS c FROM patrol_slots WHERE sto_id = ? AND shift_date = ?')
+        .get(sto.id, todayStr).c;
+      const defaultLabels247 = ['Shift Pagi (08:00)', 'Shift Sore (16:00)', 'Shift Malam (00:00)'];
+      const label =
+        slot_label ||
+        (sto.operation_mode === '12/5'
+          ? `Slot Cek #${existingCount + 1} (12/5)`
+          : defaultLabels247[existingCount % 3]);
+      const openedAt = now.toISOString();
+      const deadlineAt = new Date(now.getTime() + slaMins * 60000).toISOString();
+      const info = insertSlot.run(
+        sto.id,
+        todayStr,
+        label,
+        existingCount + 1,
+        openedAt,
+        deadlineAt,
+        sto.assigned_officer
+      );
+      created.push(Number(info.lastInsertRowid));
+    }
+  }
+
+  await flushOrQueueSheetSync();
+  res.status(201).json({ createdSlotIds: created });
+});
+
+app.get('/api/slots/:id', async (req, res) => {
+  await sweepSlaAndReminders();
+  const id = Number(req.params.id);
+  const slot = db
+    .prepare(
+      `SELECT ps.*, s.code AS sto_code, s.name AS sto_name, s.region, s.operation_mode, s.has_monthly_tank, s.lat AS sto_lat, s.lng AS sto_lng, s.geofence_radius_m, s.korlap_name
+       FROM patrol_slots ps
+       JOIN stos s ON s.id = ps.sto_id
+       WHERE ps.id = ?`
+    )
+    .get(id);
+  if (!slot) return res.status(404).json({ error: 'Slot patroli tidak ditemukan' });
+
+  ensureDefaultPointsForSto(slot.sto_id);
+  const points = db
+    .prepare('SELECT * FROM sto_points WHERE sto_id = ? ORDER BY type, is_default DESC, id ASC')
+    .all(slot.sto_id);
+  const items = db.prepare('SELECT * FROM patrol_items WHERE slot_id = ? ORDER BY id ASC').all(id);
+
+  res.json({ slot, points, items });
+});
+
+app.post('/api/slots/:id/validate-gps', async (req, res) => {
+  const slotId = Number(req.params.id);
+  const slot = db.prepare('SELECT * FROM patrol_slots WHERE id = ?').get(slotId);
+  if (!slot) return res.status(404).json({ error: 'Slot tidak ditemukan' });
+
+  const sto = db.prepare('SELECT * FROM stos WHERE id = ?').get(slot.sto_id);
+  const { lat, lng, accuracy, isMocked = false, timestampDriftMs = 0, officer_name = 'Petugas' } = req.body || {};
+
+  const check = validateGpsReading({ lat, lng, accuracy, isMocked, timestampDriftMs, sto });
+
+  db.prepare(
+    `INSERT INTO security_logs (sto_id, slot_id, officer_name, event_type, reason, lat, lng, accuracy, distance_to_sto_m, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    sto.id,
+    slotId,
+    officer_name,
+    check.valid ? 'GPS_VERIFIED' : 'FAKE_GPS_REJECTED',
+    check.valid ? `GPS valid dalam radius ${check.distanceMeters}m dari ${sto.code}` : check.reasons.join('; '),
+    lat ?? null,
+    lng ?? null,
+    accuracy ?? null,
+    check.distanceMeters,
+    new Date().toISOString()
+  );
+
+  if (!check.valid) {
+    await flushOrQueueSheetSync();
+    return res.status(422).json({
+      valid: false,
+      distanceMeters: check.distanceMeters,
+      reasons: check.reasons,
+      message: 'Fake GPS / Lokasi Tidak Valid Ditolak Sistem',
+    });
+  }
+
+  await flushOrQueueSheetSync();
+  res.json({
+    valid: true,
+    distanceMeters: check.distanceMeters,
+    stoCode: sto.code,
+    geofenceRadiusM: sto.geofence_radius_m,
+  });
+});
+
+app.post('/api/slots/:id/simulate-sla', async (req, res) => {
+  const slotId = Number(req.params.id);
+  const slot = db.prepare('SELECT * FROM patrol_slots WHERE id = ?').get(slotId);
+  if (!slot) return res.status(404).json({ error: 'Slot tidak ditemukan' });
+  if (slot.status !== 'OPEN') {
+    return res.status(400).json({ error: 'Hanya slot berstatus OPEN yang dapat disimulasikan SLA-nya' });
+  }
+
+  const { targetStage } = req.body || {};
+  const now = Date.now();
+  let newOpenedMs = now;
+  if (targetStage === 'reminder_1') newOpenedMs = now - 31 * 60000;
+  else if (targetStage === 'reminder_2') newOpenedMs = now - 51 * 60000;
+  else if (targetStage === 'expired') newOpenedMs = now - 62 * 60000;
+  else return res.status(400).json({ error: 'targetStage harus reminder_1, reminder_2, atau expired' });
+
+  const newOpenedIso = new Date(newOpenedMs).toISOString();
+  const newDeadlineIso = new Date(newOpenedMs + 60 * 60000).toISOString();
+
+  db.prepare(`UPDATE patrol_slots SET opened_at = ?, deadline_at = ? WHERE id = ?`).run(
+    newOpenedIso,
+    newDeadlineIso,
+    slotId
+  );
+
+  await sweepSlaAndReminders();
+  const updated = db.prepare('SELECT * FROM patrol_slots WHERE id = ?').get(slotId);
+  await flushOrQueueSheetSync();
+  res.json({ slot: updated });
+});
+
+app.post('/api/slots/:id/submit', async (req, res) => {
+  await sweepSlaAndReminders();
+  const slotId = Number(req.params.id);
+  const slot = db.prepare('SELECT * FROM patrol_slots WHERE id = ?').get(slotId);
+  if (!slot) return res.status(404).json({ error: 'Slot tidak ditemukan' });
+
+  if (slot.status === 'TERLEWAT') {
+    return res.status(400).json({
+      error: 'Slot ini telah melewati batas SLA 1 jam dan berstatus TERLEWAT (Info sudah dikirim ke Korlap).',
+    });
+  }
+  if (slot.status === 'HIJAU' || slot.status === 'TEMUAN') {
+    return res.status(400).json({ error: 'Slot ini sudah disubmit sebelumnya.' });
+  }
+
+  const sto = db.prepare('SELECT * FROM stos WHERE id = ?').get(slot.sto_id);
+  const { officer_name, gps, groundingItems = [], solarHarian, solarBulanan, notes = '' } = req.body || {};
+
+  if (!officer_name || !officer_name.trim()) {
+    return res.status(400).json({ error: 'Nama petugas wajib diisi' });
+  }
+
+  // Verify GPS & reject Fake GPS
+  const gpsCheck = validateGpsReading({
+    lat: gps?.lat,
+    lng: gps?.lng,
+    accuracy: gps?.accuracy,
+    isMocked: gps?.isMocked,
+    timestampDriftMs: gps?.timestampDriftMs,
+    sto,
+  });
+
+  if (!gpsCheck.valid) {
+    db.prepare(
+      `INSERT INTO security_logs (sto_id, slot_id, officer_name, event_type, reason, lat, lng, accuracy, distance_to_sto_m, created_at)
+       VALUES (?, ?, ?, 'FAKE_GPS_REJECTED', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      sto.id,
+      slotId,
+      officer_name,
+      gpsCheck.reasons.join('; '),
+      gps?.lat ?? null,
+      gps?.lng ?? null,
+      gps?.accuracy ?? null,
+      gpsCheck.distanceMeters,
+      new Date().toISOString()
+    );
+    return res.status(422).json({
+      error: `Fake GPS Ditolak: ${gpsCheck.reasons.join('; ')}`,
+    });
+  }
+
+  // Validate required grounding points & photos
+  ensureDefaultPointsForSto(sto.id);
+  const expectedPoints = db.prepare('SELECT * FROM sto_points WHERE sto_id = ?').all(sto.id);
+  if (!Array.isArray(groundingItems) || groundingItems.length < expectedPoints.length) {
+    return res.status(400).json({
+      error: `Semua titik STO (${expectedPoints.length} titik) wajib diisi beserta foto kamera real-time.`,
+    });
+  }
+
+  for (const item of groundingItems) {
+    if (!item.photoDataUrl) {
+      return res.status(400).json({ error: `Foto kamera wajib untuk titik ${item.point_name}` });
+    }
+    if (!['ada', 'tidak_ada'].includes(item.status)) {
+      return res.status(400).json({ error: `Status Ada / Tidak ada wajib dipilih untuk ${item.point_name}` });
+    }
+    if (item.status === 'tidak_ada' && (!item.notes || !item.notes.trim())) {
+      return res.status(400).json({ error: `Catatan wajib diisi jika status Tidak ada pada ${item.point_name}` });
+    }
+  }
+
+  if (!solarHarian?.photoDataUrl) {
+    return res.status(400).json({ error: 'Input solar harian: Foto selang (wajib) harus diambil dari kamera!' });
+  }
+  if (sto.has_monthly_tank && !solarBulanan?.photoDataUrl) {
+    return res.status(400).json({
+      error: 'STO ini memiliki tangki bulanan: Foto selang solar bulanan wajib diisi!',
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const savedPhotosForFinding = [];
+  const anomalies = [];
+
+  const insertItem = db.prepare(`
+    INSERT INTO patrol_items (slot_id, category, point_id, point_type, point_name, location_room, status, notes, photo_path, captured_at, gps_lat, gps_lng, gps_accuracy, is_anomaly)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  // Save grounding items
+  for (const item of groundingItems) {
+    const photoPath = saveBase64Photo(item.photoDataUrl, `slot${slotId}-${item.point_type}`);
+    const isAnomaly = item.status === 'tidak_ada' || Boolean(item.hasAnomaly);
+    insertItem.run(
+      slotId,
+      'grounding',
+      item.point_id || null,
+      item.point_type,
+      item.point_name,
+      item.location_room || '',
+      item.status,
+      item.notes || '',
+      photoPath,
+      item.captured_at || nowIso,
+      gps.lat,
+      gps.lng,
+      gps.accuracy ?? 10,
+      isAnomaly ? 1 : 0
+    );
+    if (isAnomaly) {
+      anomalies.push(`${item.point_name} (${item.point_type.toUpperCase()}): ${item.notes || 'Status Tidak Ada'}`);
+      savedPhotosForFinding.push({ label: item.point_name, photo_path: photoPath, captured_at: item.captured_at || nowIso });
+    }
+  }
+
+  // Save solar harian
+  const solarHarianPhoto = saveBase64Photo(solarHarian.photoDataUrl, `slot${slotId}-solar-harian`);
+  const solarHarianAnomaly = solarHarian.status === 'tidak_ada' || Boolean(solarHarian.hasAnomaly);
+  insertItem.run(
+    slotId,
+    'solar_harian',
+    null,
+    'solar_harian',
+    'Solar Harian — Selang & Tangki',
+    'Area Genset / Tangki Harian',
+    solarHarian.status || 'ada',
+    solarHarian.notes || '',
+    solarHarianPhoto,
+    solarHarian.captured_at || nowIso,
+    gps.lat,
+    gps.lng,
+    gps.accuracy ?? 10,
+    solarHarianAnomaly ? 1 : 0
+  );
+  if (solarHarianAnomaly) {
+    anomalies.push(`Solar Harian (Selang): ${solarHarian.notes || 'Anomali / Tidak Ada'}`);
+    savedPhotosForFinding.push({ label: 'Solar Harian — Selang', photo_path: solarHarianPhoto, captured_at: nowIso });
+  }
+
+  // Save solar bulanan if STO has monthly tank
+  if (sto.has_monthly_tank && solarBulanan?.photoDataUrl) {
+    const solarBulananPhoto = saveBase64Photo(solarBulanan.photoDataUrl, `slot${slotId}-solar-bulanan`);
+    const solarBulananAnomaly = solarBulanan.status === 'tidak_ada' || Boolean(solarBulanan.hasAnomaly);
+    insertItem.run(
+      slotId,
+      'solar_bulanan',
+      null,
+      'solar_bulanan',
+      'Solar Bulanan — Selang & Tangki',
+      'Area Tangki Bulanan',
+      solarBulanan.status || 'ada',
+      solarBulanan.notes || '',
+      solarBulananPhoto,
+      solarBulanan.captured_at || nowIso,
+      gps.lat,
+      gps.lng,
+      gps.accuracy ?? 10,
+      solarBulananAnomaly ? 1 : 0
+    );
+    if (solarBulananAnomaly) {
+      anomalies.push(`Solar Bulanan (Selang): ${solarBulanan.notes || 'Anomali / Tidak Ada'}`);
+      savedPhotosForFinding.push({ label: 'Solar Bulanan — Selang', photo_path: solarBulananPhoto, captured_at: nowIso });
+    }
+  }
+
+  const hasAnomaly = anomalies.length > 0;
+  const finalStatus = hasAnomaly ? 'TEMUAN' : 'HIJAU';
+
+  db.prepare(
+    `UPDATE patrol_slots
+     SET status = ?, submitted_at = ?, officer_name = ?, gps_lat = ?, gps_lng = ?, gps_accuracy = ?, gps_verified = 1, notes = ?
+     WHERE id = ?`
+  ).run(finalStatus, nowIso, officer_name.trim(), gps.lat, gps.lng, gps.accuracy ?? 10, notes, slotId);
+
+  let createdFinding = null;
+  let telegramResult = null;
+
+  if (hasAnomaly) {
+    const datePart = nowIso.slice(0, 10).replace(/-/g, '');
+    const seq = db.prepare('SELECT COUNT(*) AS c FROM findings').get().c + 1;
+    const code = `TMN-${datePart}-${String(seq).padStart(3, '0')}`;
+    const fInfo = db
+      .prepare(
+        `INSERT INTO findings (code, source, sto_id, slot_id, title, description, urgency, reported_by, reported_at, gps_lat, gps_lng, gps_accuracy, photos_json, status)
+         VALUES (?, 'slot_anomali', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LAPORAN_OM')`
+      )
+      .run(
+        code,
+        sto.id,
+        slotId,
+        `Anomali Patroli ${sto.code} — ${slot.slot_label}`,
+        anomalies.join(' | '),
+        anomalies.length > 1 ? 'tinggi' : 'normal',
+        officer_name.trim(),
+        nowIso,
+        gps.lat,
+        gps.lng,
+        gps.accuracy ?? 10,
+        JSON.stringify(savedPhotosForFinding)
+      );
+    const findingId = Number(fInfo.lastInsertRowid);
+    createdFinding = db.prepare('SELECT * FROM findings WHERE id = ?').get(findingId);
+
+    telegramResult = await dispatchTelegramNotification({
+      recipientRole: 'TIM_OM',
+      eventType: 'ANOMALI_PATROLI',
+      stoId: sto.id,
+      slotId,
+      findingId,
+      photos: savedPhotosForFinding,
+      messageText:
+        `🚨 *ANOMALI PATROLI STO — BOT TELEGRAM TIM OM*\n` +
+        `Kode Temuan: ${code}\n` +
+        `STO: ${sto.code} (${sto.name})\n` +
+        `Slot: ${slot.slot_label}\n` +
+        `Petugas: ${officer_name.trim()}\n` +
+        `Waktu: ${formatWibTime(nowIso)}\n` +
+        `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
+        `Ringkasan Temuan:\n- ${anomalies.join('\n- ')}`,
+    });
+  }
+
+  await flushOrQueueSheetSync();
+  res.json({
+    ok: true,
+    slotStatus: finalStatus,
+    hasAnomaly,
+    anomalies,
+    finding: createdFinding,
+    telegramResult,
+  });
+});
+
+// --- Emergency Report (Lapor Darurat kapan saja) & OM Follow-up ---
+app.post('/api/emergency', async (req, res) => {
+  const { sto_id, title, description, urgency = 'kritis', reported_by, gps, photoDataUrl } = req.body || {};
+
+  const sto = db.prepare('SELECT * FROM stos WHERE id = ?').get(Number(sto_id));
+  if (!sto) return res.status(404).json({ error: 'STO tidak ditemukan' });
+  if (!title || !description || !reported_by) {
+    return res.status(400).json({ error: 'Judul kejadian, deskripsi, dan nama pelapor wajib diisi' });
+  }
+  if (!photoDataUrl) {
+    return res.status(400).json({ error: 'Foto kamera real-time wajib dilampirkan pada Lapor Darurat' });
+  }
+
+  const gpsCheck = validateGpsReading({
+    lat: gps?.lat,
+    lng: gps?.lng,
+    accuracy: gps?.accuracy,
+    isMocked: gps?.isMocked,
+    timestampDriftMs: gps?.timestampDriftMs,
+    sto,
+  });
+  if (!gpsCheck.valid) {
+    db.prepare(
+      `INSERT INTO security_logs (sto_id, slot_id, officer_name, event_type, reason, lat, lng, accuracy, distance_to_sto_m, created_at)
+       VALUES (?, NULL, ?, 'FAKE_GPS_REJECTED', ?, ?, ?, ?, ?, ?)`
+    ).run(
+      sto.id,
+      reported_by,
+      gpsCheck.reasons.join('; '),
+      gps?.lat ?? null,
+      gps?.lng ?? null,
+      gps?.accuracy ?? null,
+      gpsCheck.distanceMeters,
+      new Date().toISOString()
+    );
+    return res.status(422).json({ error: `Fake GPS Ditolak: ${gpsCheck.reasons.join('; ')}` });
+  }
+
+  const nowIso = new Date().toISOString();
+  const photoPath = saveBase64Photo(photoDataUrl, `darurat-${sto.code}`);
+  const photos = [{ label: `Lapor Darurat — ${title}`, photo_path: photoPath, captured_at: nowIso }];
+
+  const datePart = nowIso.slice(0, 10).replace(/-/g, '');
+  const seq = db.prepare('SELECT COUNT(*) AS c FROM findings').get().c + 1;
+  const code = `DRT-${datePart}-${String(seq).padStart(3, '0')}`;
+
+  const info = db
+    .prepare(
+      `INSERT INTO findings (code, source, sto_id, slot_id, title, description, urgency, reported_by, reported_at, gps_lat, gps_lng, gps_accuracy, photos_json, status)
+       VALUES (?, 'lapor_darurat', ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'LAPORAN_OM')`
+    )
+    .run(
+      code,
+      sto.id,
+      title.trim(),
+      description.trim(),
+      ['normal', 'tinggi', 'kritis'].includes(urgency) ? urgency : 'kritis',
+      reported_by.trim(),
+      nowIso,
+      gps.lat,
+      gps.lng,
+      gps.accuracy ?? 10,
+      JSON.stringify(photos)
+    );
+
+  const findingId = Number(info.lastInsertRowid);
+  const telegramResult = await dispatchTelegramNotification({
+    recipientRole: 'TIM_OM',
+    eventType: 'LAPOR_DARURAT',
+    stoId: sto.id,
+    findingId,
+    photos,
+    messageText:
+      `🆘 *LAPOR DARURAT STO (KAPAN SAJA) — TIM OM*\n` +
+      `Kode: ${code}\n` +
+      `STO: ${sto.code} (${sto.name})\n` +
+      `Urgensi: ${urgency.toUpperCase()}\n` +
+      `Pelapor: ${reported_by.trim()}\n` +
+      `Waktu: ${formatWibTime(nowIso)}\n` +
+      `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
+      `Judul: ${title.trim()}\n` +
+      `Detail: ${description.trim()}`,
+  });
+
+  const finding = db.prepare('SELECT * FROM findings WHERE id = ?').get(findingId);
+  await flushOrQueueSheetSync();
+  res.status(201).json({ finding: { ...finding, photos }, telegramResult });
+});
+
+app.post('/api/findings/:id/action', async (req, res) => {
+  const id = Number(req.params.id);
+  const finding = db
+    .prepare('SELECT f.*, s.code AS sto_code, s.name AS sto_name FROM findings f JOIN stos s ON s.id = f.sto_id WHERE f.id = ?')
+    .get(id);
+  if (!finding) return res.status(404).json({ error: 'Temuan tidak ditemukan' });
+
+  const { action, actor = 'Tim OM', notes = '', escalated_to = '' } = req.body || {};
+  const nowIso = new Date().toISOString();
+
+  if (action === 'VERIFIKASI') {
+    db.prepare(
+      `UPDATE findings SET status = 'VERIFIKASI', verified_by = ?, verified_at = ?, verification_notes = ? WHERE id = ?`
+    ).run(actor, nowIso, notes || 'Temuan diverifikasi oleh Tim OM', id);
+  } else if (action === 'ESKALASI') {
+    if (!escalated_to.trim()) {
+      return res.status(400).json({ error: 'Tujuan eskalasi wajib diisi (mis. Tim Power / Vendor Genset / PLN)' });
+    }
+    db.prepare(
+      `UPDATE findings SET status = 'ESKALASI', escalated_to = ?, escalated_at = ?, escalation_notes = ? WHERE id = ?`
+    ).run(escalated_to.trim(), nowIso, notes || 'Dieskalasi untuk penanganan lapangan', id);
+  } else if (action === 'TUTUP') {
+    if (!notes.trim()) {
+      return res.status(400).json({ error: 'Catatan penyelesaian wajib diisi sebelum menutup temuan' });
+    }
+    db.prepare(
+      `UPDATE findings SET status = 'DITUTUP', closed_by = ?, closed_at = ?, resolution_notes = ? WHERE id = ?`
+    ).run(actor, nowIso, notes.trim(), id);
+  } else {
+    return res.status(400).json({ error: 'Aksi OM tidak dikenal (VERIFIKASI, ESKALASI, TUTUP)' });
+  }
+
+  await dispatchTelegramNotification({
+    recipientRole: 'TIM_OM',
+    eventType: 'UPDATE_OM',
+    stoId: finding.sto_id,
+    findingId: id,
+    messageText:
+      `📋 *UPDATE TINDAK LANJUT OM — ${action}*\n` +
+      `Kode: ${finding.code} (${finding.sto_code})\n` +
+      `Oleh: ${actor}\n` +
+      (escalated_to ? `Eskalasi ke: ${escalated_to}\n` : '') +
+      `Catatan: ${notes || '-'}`,
+  });
+
+  const updated = db.prepare('SELECT * FROM findings WHERE id = ?').get(id);
+  await flushOrQueueSheetSync();
+  res.json({ finding: { ...updated, photos: JSON.parse(updated.photos_json || '[]') } });
+});
+
+app.post('/api/security-logs', (req, res) => {
+  const { sto_id = null, slot_id = null, officer_name = 'Petugas', event_type, reason, lat = null, lng = null, accuracy = null } =
+    req.body || {};
+  db.prepare(
+    `INSERT INTO security_logs (sto_id, slot_id, officer_name, event_type, reason, lat, lng, accuracy, distance_to_sto_m, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`
+  ).run(sto_id, slot_id, officer_name, event_type || 'SECURITY_EVENT', reason || '', lat, lng, accuracy, new Date().toISOString());
+  res.status(201).json({ ok: true });
+});
+
+// --- Google Sheets Database Sync ---
+app.post('/api/gsheets/push', async (_req, res) => {
+  try {
+    const result = await syncAllToGoogleSheet();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/gsheets/pull', async (_req, res) => {
+  try {
+    const result = await pullMasterFromGoogleSheet();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/gsheets/apps-script', (_req, res) => {
+  res.json({ code: getAppsScriptSource() });
+});
+
+app.post('/api/gsheets/test-webhook', async (req, res) => {
+  const { webhookUrl, spreadsheetId, save = true } = req.body || {};
+  try {
+    const ping = await testAppsScriptWebhook(webhookUrl, spreadsheetId);
+    if (save) {
+      const upsert = db.prepare(
+        'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+      );
+      upsert.run('gsheet_webhook_url', String(webhookUrl).trim());
+      if (spreadsheetId) {
+        upsert.run('gsheet_spreadsheet_id', extractSpreadsheetId(spreadsheetId));
+      }
+    }
+    res.json({ ok: true, ping });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/settings', (req, res) => {
+  const entries = Object.entries(req.body || {});
+  const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  for (const [k, v] of entries) {
+    if (k === 'gsheet_spreadsheet_id') {
+      upsert.run(k, extractSpreadsheetId(v));
+    } else {
+      upsert.run(k, String(v ?? ''));
+    }
+  }
+  const rows = db.prepare('SELECT key, value FROM settings').all();
+  res.json({ settings: Object.fromEntries(rows.map((r) => [r.key, r.value])) });
+});
+
+if (!IS_VERCEL && process.env.SIPAS_NO_LISTEN !== '1') {
+  // Serve built frontend in production
+  const distDir = path.resolve(import.meta.dirname, '..', 'dist');
+  if (fs.existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/')) return next();
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const PORT = Number(process.env.PORT || 3001);
+  const server = app.listen(PORT, () => {
+    console.log(`SIPAS server listening on http://localhost:${PORT}`);
+  });
+
+  const interval = setInterval(() => {
+    sweepSlaAndReminders().catch((err) => console.error('SLA sweep error:', err));
+  }, 15000);
+
+  process.on('SIGTERM', () => {
+    clearInterval(interval);
+    server.close();
+  });
+}
+
+export default app;

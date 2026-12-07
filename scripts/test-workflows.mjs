@@ -1,0 +1,278 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+
+const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sipas-e2e-'));
+const port = 3199;
+const baseUrl = `http://127.0.0.1:${port}`;
+
+// Tiny valid 1x1 PNG data URL
+const SAMPLE_PHOTO =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+const serverProc = spawn('node', ['server/index.js'], {
+  env: { ...process.env, PORT: String(port), SIPAS_DATA_DIR: tmpDataDir, SIPAS_DISABLE_GSHEET_SYNC: '1' },
+  stdio: ['ignore', 'pipe', 'pipe'],
+});
+serverProc.stdout.on('data', (d) => process.stdout.write(`[srv] ${d}`));
+serverProc.stderr.on('data', (d) => process.stderr.write(`[srv-err] ${d}`));
+
+async function waitReady() {
+  for (let i = 0; i < 30; i++) {
+    try {
+      const res = await fetch(`${baseUrl}/api/health`);
+      if (res.ok) return;
+    } catch {
+      // wait
+    }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error('Server failed to start on port ' + port);
+}
+
+async function api(urlPath, options = {}) {
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  });
+  const data = await res.json();
+  return { status: res.status, ok: res.ok, data };
+}
+
+try {
+  await waitReady();
+  console.log('1. Health, Static UI & Logo check...');
+  const htmlRes = await fetch(`${baseUrl}/`);
+  assert.equal(htmlRes.status, 200);
+  const htmlText = await htmlRes.text();
+  assert.ok(htmlText.includes('SIPAS — Sistem Patroli STO'));
+  const logoRes = await fetch(`${baseUrl}/logo-sipas.jpg`);
+  assert.equal(logoRes.status, 200);
+  const scriptRes = await api('/api/gsheets/apps-script');
+  assert.equal(scriptRes.status, 200);
+  assert.ok(scriptRes.data.code.includes('function doPost(e)'));
+  assert.ok(scriptRes.data.code.includes('function doGet(e)'));
+
+  console.log('2. Clean Slate Check (0 data) + Create STO & Open Initial Slots...');
+  const emptyDash = await api('/api/dashboard');
+  assert.equal(emptyDash.status, 200);
+  assert.equal(emptyDash.data.stos.length, 0);
+  assert.equal(emptyDash.data.slots.length, 0);
+  assert.equal(emptyDash.data.findings.length, 0);
+  assert.equal(emptyDash.data.telegramLogs.length, 0);
+
+  const createKby = await api('/api/stos', {
+    method: 'POST',
+    body: JSON.stringify({
+      code: 'STO-KBY',
+      name: 'STO Kebayoran',
+      region: 'Witel Jakarta Selatan',
+      operation_mode: '24/7',
+      has_monthly_tank: true,
+      lat: -6.2442,
+      lng: 106.7981,
+      geofence_radius_m: 350,
+      assigned_officer: 'Rizky Pratama',
+      korlap_name: 'Hendra Wijaya',
+    }),
+  });
+  assert.equal(createKby.status, 201);
+  const stoKby = createKby.data.sto;
+
+  const createDpk = await api('/api/stos', {
+    method: 'POST',
+    body: JSON.stringify({
+      code: 'STO-DPK',
+      name: 'STO Depok',
+      region: 'Witel Bogor & Depok',
+      operation_mode: '12/5',
+      has_monthly_tank: true,
+      lat: -6.4025,
+      lng: 106.7942,
+      geofence_radius_m: 350,
+      assigned_officer: 'Fajar Nugroho',
+      korlap_name: 'Dewi Anggraini',
+    }),
+  });
+  assert.equal(createDpk.status, 201);
+  const stoDpk = createDpk.data.sto;
+
+  const startInitial = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ mode: 'single' }),
+  });
+  assert.equal(startInitial.status, 201);
+
+  const dash = await api('/api/dashboard');
+  const openKbySlot = dash.data.slots.find((s) => s.sto_id === stoKby.id && s.status === 'OPEN');
+  const openDpkSlot = dash.data.slots.find((s) => s.sto_id === stoDpk.id && s.status === 'OPEN');
+  assert.ok(openKbySlot && openDpkSlot);
+
+  console.log('3. Flowchart 1: GPS Validation & Fake GPS Rejection...');
+  const fakeCheck = await api(`/api/slots/${openKbySlot.id}/validate-gps`, {
+    method: 'POST',
+    body: JSON.stringify({
+      lat: stoKby.lat + 0.15,
+      lng: stoKby.lng + 0.15,
+      accuracy: 0,
+      isMocked: true,
+      officer_name: 'Rizky Pratama',
+    }),
+  });
+  assert.equal(fakeCheck.status, 422);
+  assert.equal(fakeCheck.data.valid, false);
+
+  const validCheck = await api(`/api/slots/${openKbySlot.id}/validate-gps`, {
+    method: 'POST',
+    body: JSON.stringify({
+      lat: stoKby.lat,
+      lng: stoKby.lng,
+      accuracy: 10,
+      isMocked: false,
+      officer_name: 'Rizky Pratama',
+    }),
+  });
+  assert.equal(validCheck.status, 200);
+  assert.equal(validCheck.data.valid, true);
+
+  console.log('4. Flowchart 1: Add Reference Point (Tipe + ruang/posisi)...');
+  const addPt = await api(`/api/stos/${stoKby.id}/points`, {
+    method: 'POST',
+    body: JSON.stringify({
+      type: 'EGB',
+      location_room: 'Ruang Genset Barat',
+      created_by: 'Rizky Pratama',
+    }),
+  });
+  assert.equal(addPt.status, 201);
+  assert.equal(addPt.data.point.type, 'EGB');
+
+  const slotDetail = await api(`/api/slots/${openKbySlot.id}`);
+  const pts = slotDetail.data.points;
+  assert.ok(pts.some((p) => p.type === 'sumur'));
+  assert.ok(pts.some((p) => p.type === 'EGB' && p.location_room === 'Ruang Genset Barat'));
+  assert.ok(pts.some((p) => p.type === 'IGB'));
+
+  console.log('5. Flowchart 1 & 2: Submit Normal -> Slot Hijau...');
+  const submitNormal = await api(`/api/slots/${openKbySlot.id}/submit`, {
+    method: 'POST',
+    body: JSON.stringify({
+      officer_name: 'Rizky Pratama',
+      gps: { lat: stoKby.lat, lng: stoKby.lng, accuracy: 10, isMocked: false },
+      groundingItems: pts.map((p) => ({
+        point_id: p.id,
+        point_type: p.type,
+        point_name: p.name,
+        location_room: p.location_room,
+        status: 'ada',
+        notes: 'Baik',
+        photoDataUrl: SAMPLE_PHOTO,
+      })),
+      solarHarian: { status: 'ada', notes: 'Selang aman', photoDataUrl: SAMPLE_PHOTO },
+      solarBulanan: { status: 'ada', notes: 'Tangki bulanan aman', photoDataUrl: SAMPLE_PHOTO },
+    }),
+  });
+  assert.equal(submitNormal.status, 200);
+  assert.equal(submitNormal.data.slotStatus, 'HIJAU');
+  assert.equal(submitNormal.data.hasAnomaly, false);
+
+  console.log('6. Flowchart 2: Start Shift (24/7 = 3x, 12/5 = 1x) & Submit with Anomaly -> Bot Telegram + OM...');
+  const startNew = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ sto_id: stoKby.id, mode: 'full_day' }),
+  });
+  assert.equal(startNew.status, 201);
+  assert.equal(startNew.data.createdSlotIds.length, 3); // 24/7 = 3 slots
+
+  const newSlotId = startNew.data.createdSlotIds[0];
+  const newSlotDetail = await api(`/api/slots/${newSlotId}`);
+  const submitAnomaly = await api(`/api/slots/${newSlotId}/submit`, {
+    method: 'POST',
+    body: JSON.stringify({
+      officer_name: 'Rizky Pratama',
+      gps: { lat: stoKby.lat, lng: stoKby.lng, accuracy: 9, isMocked: false },
+      groundingItems: newSlotDetail.data.points.map((p, idx) => ({
+        point_id: p.id,
+        point_type: p.type,
+        point_name: p.name,
+        location_room: p.location_room,
+        status: idx === 0 ? 'tidak_ada' : 'ada',
+        notes: idx === 0 ? 'Kabel sumur terlepas' : 'Normal',
+        photoDataUrl: SAMPLE_PHOTO,
+      })),
+      solarHarian: { status: 'ada', notes: 'Aman', photoDataUrl: SAMPLE_PHOTO },
+      solarBulanan: { status: 'ada', notes: 'Aman', photoDataUrl: SAMPLE_PHOTO },
+    }),
+  });
+  assert.equal(submitAnomaly.status, 200);
+  assert.equal(submitAnomaly.data.slotStatus, 'TEMUAN');
+  assert.equal(submitAnomaly.data.hasAnomaly, true);
+  assert.ok(submitAnomaly.data.finding?.code.startsWith('TMN-'));
+
+  console.log('7. Flowchart 2: SLA Reminders (1, 2) & Missed Slot (>1 jam -> Info ke Korlap)...');
+  const rem1 = await api(`/api/slots/${openDpkSlot.id}/simulate-sla`, {
+    method: 'POST',
+    body: JSON.stringify({ targetStage: 'reminder_1' }),
+  });
+  assert.equal(rem1.data.slot.reminder_count, 1);
+
+  const rem2 = await api(`/api/slots/${openDpkSlot.id}/simulate-sla`, {
+    method: 'POST',
+    body: JSON.stringify({ targetStage: 'reminder_2' }),
+  });
+  assert.equal(rem2.data.slot.reminder_count, 2);
+
+  const exp = await api(`/api/slots/${openDpkSlot.id}/simulate-sla`, {
+    method: 'POST',
+    body: JSON.stringify({ targetStage: 'expired' }),
+  });
+  assert.equal(exp.data.slot.status, 'TERLEWAT');
+  assert.equal(exp.data.slot.korlap_notified, 1);
+
+  console.log('8. Flowchart 2: Lapor Darurat (Kapan Saja) & Tindak Lanjut OM -> Temuan Ditutup...');
+  const emergency = await api('/api/emergency', {
+    method: 'POST',
+    body: JSON.stringify({
+      sto_id: stoDpk.id,
+      title: 'Kebocoran Selang Genset',
+      description: 'Terlihat tetesan solar di lantai ruang genset',
+      urgency: 'kritis',
+      reported_by: 'Fajar Nugroho',
+      gps: { lat: stoDpk.lat, lng: stoDpk.lng, accuracy: 8, isMocked: false },
+      photoDataUrl: SAMPLE_PHOTO,
+    }),
+  });
+  assert.equal(emergency.status, 201);
+  const fId = emergency.data.finding.id;
+  assert.equal(emergency.data.finding.status, 'LAPORAN_OM');
+
+  const verif = await api(`/api/findings/${fId}/action`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'VERIFIKASI', actor: 'Tim OM Budi', notes: 'Foto jelas, segera ditangani' }),
+  });
+  assert.equal(verif.data.finding.status, 'VERIFIKASI');
+
+  const esk = await api(`/api/findings/${fId}/action`, {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'ESKALASI',
+      actor: 'Tim OM Budi',
+      escalated_to: 'Teknisi Power Lapangan',
+      notes: 'Ganti selang segera',
+    }),
+  });
+  assert.equal(esk.data.finding.status, 'ESKALASI');
+
+  const closed = await api(`/api/findings/${fId}/action`, {
+    method: 'POST',
+    body: JSON.stringify({ action: 'TUTUP', actor: 'Tim OM Budi', notes: 'Selang diganti dan diuji bebas bocor' }),
+  });
+  assert.equal(closed.data.finding.status, 'DITUTUP');
+
+  console.log('ALL 8 END-TO-END FLOWCHART CHECKS PASSED!');
+} finally {
+  serverProc.kill('SIGTERM');
+  fs.rmSync(tmpDataDir, { recursive: true, force: true });
+}

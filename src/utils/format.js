@@ -1,0 +1,41 @@
+export function formatWib(iso) {
+  if (!iso) return '-';
+  return (
+    new Intl.DateTimeFormat('id-ID', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZone: 'Asia/Jakarta',
+    }).format(new Date(iso)) + ' WIB'
+  );
+}
+
+export function formatShortTime(iso) {
+  if (!iso) return '-';
+  return (
+    new Intl.DateTimeFormat('id-ID', {
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZone: 'Asia/Jakarta',
+    }).format(new Date(iso)) + ' WIB'
+  );
+}
+
+export function getRemainingInfo(deadlineIso, nowMs = Date.now()) {
+  if (!deadlineIso) return { expired: false, text: '-', minutesLeft: 60 };
+  const diffMs = new Date(deadlineIso).getTime() - nowMs;
+  if (diffMs <= 0) {
+    const overdueMins = Math.max(1, Math.floor(Math.abs(diffMs) / 60000));
+    return { expired: true, text: `Terlewat +${overdueMins}m`, minutesLeft: 0 };
+  }
+  const mins = Math.floor(diffMs / 60000);
+  const secs = Math.floor((diffMs % 60000) / 1000);
+  return {
+    expired: false,
+    text: `${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}d`,
+    minutesLeft: mins,
+  };
+}
