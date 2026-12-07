@@ -371,13 +371,12 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
 
         <div className="flex flex-wrap items-center gap-2">
           <div
-            className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold tabular-nums ${
-              slot.status === 'TERLEWAT' || remaining.expired
+            className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold tabular-nums ${slot.status === 'TERLEWAT' || remaining.expired
                 ? 'border-red-200 bg-red-50 text-red-700'
                 : remaining.minutesLeft <= 15
-                ? 'border-amber-200 bg-amber-50 text-amber-800'
-                : 'border-emerald-200 bg-emerald-50 text-emerald-700'
-            }`}
+                  ? 'border-amber-200 bg-amber-50 text-amber-800'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+              }`}
           >
             <Clock className="h-4 w-4" />
             <span>{slot.status === 'OPEN' ? `SLA 1 Jam: ${remaining.text}` : `Status: ${slot.status}`}</span>
@@ -397,22 +396,20 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
               key={st.id}
               type="button"
               onClick={() => setCurrentStep(st.id)}
-              className={`flex items-center gap-3 rounded-2xl border p-3.5 text-left transition ${
-                isCurrent
+              className={`flex items-center gap-3 rounded-2xl border p-3.5 text-left transition ${isCurrent
                   ? 'border-sky-600 bg-sky-600 text-white shadow-md'
                   : st.done
-                  ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900'
-                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
-              }`}
+                    ? 'border-emerald-300 bg-emerald-50/70 text-emerald-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                }`}
             >
               <span
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-extrabold ${
-                  isCurrent
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-extrabold ${isCurrent
                     ? 'bg-white text-sky-700'
                     : st.done
-                    ? 'bg-emerald-600 text-white'
-                    : 'bg-slate-100 text-slate-600'
-                }`}
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
               >
                 {st.done && !isCurrent ? '✓' : st.id}
               </span>
@@ -513,13 +510,12 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
 
               {gpsStatus.message && (
                 <div
-                  className={`mt-4 rounded-2xl border p-4 text-xs font-semibold ${
-                    gpsStatus.state === 'verified'
+                  className={`mt-4 rounded-2xl border p-4 text-xs font-semibold ${gpsStatus.state === 'verified'
                       ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
                       : gpsStatus.state === 'rejected'
-                      ? 'border-red-300 bg-red-50 text-red-800'
-                      : 'border-amber-300 bg-amber-50 text-amber-900'
-                  }`}
+                        ? 'border-red-300 bg-red-50 text-red-800'
+                        : 'border-amber-300 bg-amber-50 text-amber-900'
+                    }`}
                 >
                   {gpsStatus.message}
                 </div>
@@ -639,19 +635,18 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                     pt.type === 'sumur'
                       ? 'bg-amber-100 text-amber-800'
                       : pt.type === 'EGB'
-                      ? 'bg-indigo-100 text-indigo-800'
-                      : 'bg-cyan-100 text-cyan-800';
+                        ? 'bg-indigo-100 text-indigo-800'
+                        : 'bg-cyan-100 text-cyan-800';
 
                   return (
                     <div
                       key={pt.id}
-                      className={`rounded-2xl border p-4 transition ${
-                        state.status === 'tidak_ada'
+                      className={`rounded-2xl border p-4 transition ${state.status === 'tidak_ada'
                           ? 'border-orange-300 bg-orange-50/40'
                           : state.photoDataUrl
-                          ? 'border-emerald-200 bg-emerald-50/20'
-                          : 'border-slate-200 bg-slate-50/40'
-                      }`}
+                            ? 'border-emerald-200 bg-emerald-50/20'
+                            : 'border-slate-200 bg-slate-50/40'
+                        }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
@@ -680,11 +675,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                               pointType: pt.type,
                             })
                           }
-                          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition disabled:opacity-40 ${
-                            state.photoDataUrl
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition disabled:opacity-40 ${state.photoDataUrl
                               ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                               : 'bg-sky-600 text-white hover:bg-sky-500'
-                          }`}
+                            }`}
                         >
                           <Camera className="h-3.5 w-3.5" />
                           {state.photoDataUrl ? 'Ambil Ulang Foto' : 'Buka Kamera Real-Time'}
@@ -713,11 +707,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                               onClick={() =>
                                 setGroundingState((p) => ({ ...p, [pt.id]: { ...p[pt.id], status: 'ada' } }))
                               }
-                              className={`rounded-xl border py-2 text-xs font-bold transition ${
-                                state.status === 'ada'
+                              className={`rounded-xl border py-2 text-xs font-bold transition ${state.status === 'ada'
                                   ? 'border-emerald-600 bg-emerald-600 text-white'
                                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                              }`}
+                                }`}
                             >
                               Ada (Normal)
                             </button>
@@ -727,11 +720,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                               onClick={() =>
                                 setGroundingState((p) => ({ ...p, [pt.id]: { ...p[pt.id], status: 'tidak_ada' } }))
                               }
-                              className={`rounded-xl border py-2 text-xs font-bold transition ${
-                                state.status === 'tidak_ada'
+                              className={`rounded-xl border py-2 text-xs font-bold transition ${state.status === 'tidak_ada'
                                   ? 'border-red-600 bg-red-600 text-white'
                                   : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-                              }`}
+                                }`}
                             >
                               Tidak Ada / Anomali
                             </button>
@@ -813,11 +805,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                         pointType: 'solar_harian',
                       })
                     }
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-40 ${
-                      solarHarian.photoDataUrl
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-40 ${solarHarian.photoDataUrl
                         ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
                         : 'bg-sky-600 text-white'
-                    }`}
+                      }`}
                   >
                     <Camera className="h-3.5 w-3.5" />
                     {solarHarian.photoDataUrl ? 'Ambil Ulang Foto' : 'Foto Selang Harian'}
@@ -844,11 +835,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                         type="button"
                         disabled={isClosed}
                         onClick={() => setSolarHarian((p) => ({ ...p, status: 'ada' }))}
-                        className={`rounded-xl border py-2 text-xs font-bold ${
-                          solarHarian.status === 'ada'
+                        className={`rounded-xl border py-2 text-xs font-bold ${solarHarian.status === 'ada'
                             ? 'border-emerald-600 bg-emerald-600 text-white'
                             : 'border-slate-300 bg-white text-slate-700'
-                        }`}
+                          }`}
                       >
                         Ada / Normal
                       </button>
@@ -856,11 +846,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                         type="button"
                         disabled={isClosed}
                         onClick={() => setSolarHarian((p) => ({ ...p, status: 'tidak_ada' }))}
-                        className={`rounded-xl border py-2 text-xs font-bold ${
-                          solarHarian.status === 'tidak_ada'
+                        className={`rounded-xl border py-2 text-xs font-bold ${solarHarian.status === 'tidak_ada'
                             ? 'border-red-600 bg-red-600 text-white'
                             : 'border-slate-300 bg-white text-slate-700'
-                        }`}
+                          }`}
                       >
                         Tidak Ada / Anomali
                       </button>
@@ -899,11 +888,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                           pointType: 'solar_bulanan',
                         })
                       }
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-40 ${
-                        solarBulanan.photoDataUrl
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold disabled:opacity-40 ${solarBulanan.photoDataUrl
                           ? 'border border-emerald-300 bg-emerald-50 text-emerald-800'
                           : 'bg-sky-600 text-white'
-                      }`}
+                        }`}
                     >
                       <Camera className="h-3.5 w-3.5" />
                       {solarBulanan.photoDataUrl ? 'Ambil Ulang Foto' : 'Foto Selang Bulanan'}
@@ -930,11 +918,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                           type="button"
                           disabled={isClosed}
                           onClick={() => setSolarBulanan((p) => ({ ...p, status: 'ada' }))}
-                          className={`rounded-xl border py-2 text-xs font-bold ${
-                            solarBulanan.status === 'ada'
+                          className={`rounded-xl border py-2 text-xs font-bold ${solarBulanan.status === 'ada'
                               ? 'border-emerald-600 bg-emerald-600 text-white'
                               : 'border-slate-300 bg-white text-slate-700'
-                          }`}
+                            }`}
                         >
                           Ada / Normal
                         </button>
@@ -942,11 +929,10 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                           type="button"
                           disabled={isClosed}
                           onClick={() => setSolarBulanan((p) => ({ ...p, status: 'tidak_ada' }))}
-                          className={`rounded-xl border py-2 text-xs font-bold ${
-                            solarBulanan.status === 'tidak_ada'
+                          className={`rounded-xl border py-2 text-xs font-bold ${solarBulanan.status === 'tidak_ada'
                               ? 'border-red-600 bg-red-600 text-white'
                               : 'border-slate-300 bg-white text-slate-700'
-                          }`}
+                            }`}
                         >
                           Tidak Ada / Anomali
                         </button>
@@ -1073,18 +1059,17 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                   type="button"
                   disabled={isClosed || submitting}
                   onClick={handleSubmit}
-                  className={`inline-flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-extrabold text-white shadow-sm transition disabled:opacity-40 ${
-                    detectedAnomalies.length > 0
+                  className={`inline-flex items-center gap-2 rounded-xl px-6 py-3 text-sm font-extrabold text-white shadow-sm transition disabled:opacity-40 ${detectedAnomalies.length > 0
                       ? 'bg-orange-600 hover:bg-orange-500'
                       : 'bg-emerald-600 hover:bg-emerald-500'
-                  }`}
+                    }`}
                 >
                   <Send className="h-4 w-4" />
                   {submitting
                     ? 'Mengirim Laporan...'
                     : detectedAnomalies.length > 0
-                    ? 'Submit Laporan & Kirim Bot Telegram'
-                    : 'Submit Laporan (Simpan Slot Hijau)'}
+                      ? 'Submit Laporan & Kirim Bot Telegram'
+                      : 'Submit Laporan (Simpan Slot Hijau)'}
                 </button>
               </div>
             </section>

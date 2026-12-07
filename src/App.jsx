@@ -9,6 +9,7 @@ import {
   GitBranch,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   UserCheck,
   Wrench,
 } from 'lucide-react';
@@ -19,6 +20,7 @@ import MasterStoPanel from './components/MasterStoPanel';
 import TelegramAndSecurityPanel from './components/TelegramAndSecurityPanel';
 import FlowchartExplorer from './components/FlowchartExplorer';
 import EmergencyModal from './components/EmergencyModal';
+import MobilePreviewShell from './components/MobilePreviewShell';
 import { formatWib } from './utils/format';
 
 export default function App() {
@@ -26,6 +28,11 @@ export default function App() {
   const [activeSlotId, setActiveSlotId] = useState(null);
   const [role, setRole] = useState('Petugas Lapangan');
   const [emergencyOpen, setEmergencyOpen] = useState(false);
+  const isInsideMobileFrame =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mobileFrame') === '1';
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('preview') === 'mobile'
+  );
 
   const [data, setData] = useState({
     stos: [],
@@ -364,6 +371,17 @@ export default function App() {
                   </button>
                 )}
 
+                {!isInsideMobileFrame && (
+                  <button
+                    type="button"
+                    onClick={() => setMobilePreviewOpen(true)}
+                    className="hidden items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-bold text-sky-800 shadow-2xs transition hover:bg-sky-100 lg:inline-flex"
+                  >
+                    <Smartphone className="h-3.5 w-3.5" />
+                    Preview HP
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={fetchDashboard}
@@ -483,6 +501,10 @@ export default function App() {
           setActiveTab('om');
         }}
       />
+
+      {!isInsideMobileFrame && (
+        <MobilePreviewShell open={mobilePreviewOpen} onClose={() => setMobilePreviewOpen(false)} />
+      )}
     </div>
   );
 }
