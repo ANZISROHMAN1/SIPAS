@@ -481,12 +481,12 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                 </div>
               </div>
 
-              <div className="mt-5 flex flex-wrap gap-2.5">
+              <div className="mt-5 flex flex-col gap-2.5 sm:flex-row sm:flex-wrap">
                 <button
                   type="button"
                   disabled={gpsChecking || isClosed}
                   onClick={handleRealGpsCheck}
-                  className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50 sm:w-auto"
                 >
                   <Navigation className="h-4 w-4" />
                   {gpsChecking ? 'Mengecek GPS...' : 'Cek GPS Perangkat (Real)'}
@@ -495,7 +495,7 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                   type="button"
                   disabled={gpsChecking || isClosed}
                   onClick={handleSimValidGps}
-                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2.5 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 sm:w-auto"
                 >
                   <MapPin className="h-4 w-4" />
                   Simulasi GPS Valid (Area {slot.sto_code})
@@ -504,7 +504,7 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                   type="button"
                   disabled={gpsChecking || isClosed}
                   onClick={handleSimFakeGps}
-                  className="inline-flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-red-300 bg-red-50 px-4 py-2.5 text-xs font-bold text-red-700 hover:bg-red-100 disabled:opacity-50 sm:w-auto"
                 >
                   <ShieldAlert className="h-4 w-4" />
                   Uji Tolak Fake GPS
@@ -530,7 +530,7 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                   type="button"
                   disabled={gpsStatus.state !== 'verified'}
                   onClick={() => setCurrentStep(2)}
-                  className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-xs font-bold text-white transition hover:bg-sky-500 disabled:opacity-40"
+                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-5 py-2.5 text-xs font-bold text-white transition hover:bg-sky-500 disabled:opacity-40 sm:w-auto"
                 >
                   Lanjut ke Grounding STO <ArrowRight className="h-4 w-4" />
                 </button>

@@ -139,8 +139,8 @@ export default function FlowchartExplorer({ slots, findings, securityLogs, onNav
           </button>
         </div>
 
-        <div className="mt-5 grid grid-cols-12 gap-3 text-xs">
-          <div className="col-span-8 flex flex-col items-center space-y-2">
+        <div className="mt-5 grid grid-cols-1 gap-4 text-xs md:grid-cols-12">
+          <div className="flex flex-col items-center space-y-2 md:col-span-8">
             <div className="rounded-full border-2 border-sky-600 bg-sky-50 px-6 py-2 font-extrabold text-sky-900">Shift dimulai</div>
             <ArrowDown className="h-4 w-4 text-slate-400" />
             <div className="w-full rounded-2xl border border-slate-300 bg-white p-3 text-center">
@@ -176,7 +176,7 @@ export default function FlowchartExplorer({ slots, findings, securityLogs, onNav
             </div>
           </div>
 
-          <div className="col-span-4 flex flex-col items-center justify-end space-y-2.5 border-l border-dashed border-slate-200 pl-3">
+          <div className="flex flex-col items-center justify-end space-y-2.5 border-t border-dashed border-slate-200 pt-4 md:col-span-4 md:border-l md:border-t-0 md:pl-3 md:pt-0">
             <div className="w-full rounded-full border-2 border-orange-500 bg-orange-50 px-2 py-2.5 text-center text-[11px] font-extrabold text-orange-900">
               Lapor darurat (kapan saja)
             </div>

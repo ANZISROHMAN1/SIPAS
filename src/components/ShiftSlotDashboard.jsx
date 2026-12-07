@@ -253,9 +253,9 @@ export default function ShiftSlotDashboard({
       {/* Main Split Grid: Slots + Live Activity Rail */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         <div className="space-y-4 xl:col-span-8">
-          {/* Filter Tabs */}
+          {/* Filter Tabs — Horizontal scroll on narrow phones */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="inline-flex rounded-2xl border border-slate-200 bg-white p-1 shadow-2xs text-xs font-semibold">
+            <div className="no-scrollbar flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-2xs">
               {[
                 { key: 'ALL', label: `Semua (${slots.length})` },
                 { key: 'OPEN', label: `Aktif (${openSlotsCount})` },
@@ -266,7 +266,7 @@ export default function ShiftSlotDashboard({
                 <button
                   key={tab.key}
                   onClick={() => setFilter(tab.key)}
-                  className={`rounded-xl px-3 py-1.5 transition ${filter === tab.key
+                  className={`shrink-0 rounded-xl px-3 py-1.5 transition ${filter === tab.key
                     ? 'bg-sky-600 text-white shadow-xs'
                     : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                     }`}
@@ -275,7 +275,7 @@ export default function ShiftSlotDashboard({
                 </button>
               ))}
             </div>
-            <span className="text-xs text-slate-500">
+            <span className="hidden text-xs text-slate-500 sm:inline">
               Peran: <strong className="text-slate-800">{role}</strong>
             </span>
           </div>
@@ -409,7 +409,7 @@ export default function ShiftSlotDashboard({
                         <button
                           type="button"
                           onClick={() => onOpenSlot(slot.id)}
-                          className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-600 to-cyan-500 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition hover:from-sky-500 hover:to-cyan-400"
+                          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-600 to-cyan-500 px-4 py-2.5 text-xs font-bold text-white shadow-xs transition active:scale-[0.99] hover:from-sky-500 hover:to-cyan-400"
                         >
                           Buka Form Slot Patroli <ArrowRight className="h-3.5 w-3.5" />
                         </button>

@@ -99,8 +99,8 @@ export default function EmergencyModal({ open, onClose, stos, officerDefault, on
 
   return (
     <>
-      <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs">
-        <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-red-200 bg-white shadow-2xl">
+      <div className="fixed inset-0 z-40 flex items-end justify-center bg-slate-950/70 p-0 backdrop-blur-xs sm:items-center sm:p-4">
+        <div className="max-h-[94dvh] w-full overflow-y-auto rounded-t-3xl border border-red-200 bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl sm:max-h-[92vh] sm:max-w-2xl sm:rounded-2xl sm:pb-0">
           <div className="flex items-center justify-between border-b border-red-100 bg-red-50 px-6 py-4">
             <div className="flex items-center gap-3">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-red-600 text-white">

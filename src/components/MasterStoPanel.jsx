@@ -9,6 +9,8 @@ import {
   FileSpreadsheet,
   Fuel,
   MapPin,
+  Navigation,
+  Pencil,
   Plus,
   RefreshCw,
   Trash2,
@@ -16,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatWib } from '../utils/format';
+import { requestBrowserGps } from '../utils/gps';
 
 export default function MasterStoPanel({ stos, points, settings = {}, onRefresh }) {
   const [selectedStoId, setSelectedStoId] = useState(stos[0]?.id || null);
@@ -37,6 +40,9 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
   const [newPointRoom, setNewPointRoom] = useState('');
   const [newPointName, setNewPointName] = useState('');
   const [saving, setSaving] = useState(false);
+  const [editingSto, setEditingSto] = useState(null);
+  const [gpsLoadingTarget, setGpsLoadingTarget] = useState('');
+  const [gpsFillMsg, setGpsFillMsg] = useState('');
 
   // Google Sheets sync controls
   const [sheetIdInput, setSheetIdInput] = useState(
@@ -114,6 +120,53 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
   const handleDeletePoint = async (ptId) => {
     await fetch(`/api/points/${ptId}`, { method: 'DELETE' });
     await onRefresh();
+  };
+
+  const handleUseMyGps = async (target) => {
+    setGpsLoadingTarget(target);
+    setGpsFillMsg('');
+    try {
+      const pos = await requestBrowserGps();
+      if (target === 'new') {
+        setNewSto((prev) => ({ ...prev, lat: Number(pos.lat.toFixed(6)), lng: Number(pos.lng.toFixed(6)) }));
+      } else if (target === 'edit' && editingSto) {
+        setEditingSto((prev) => ({ ...prev, lat: Number(pos.lat.toFixed(6)), lng: Number(pos.lng.toFixed(6)) }));
+      }
+      setGpsFillMsg(`Koordinat GPS perangkat diisi: ${pos.lat.toFixed(5)}, ${pos.lng.toFixed(5)}`);
+    } catch (err) {
+      setGpsFillMsg(`Gagal baca GPS: ${err.message}`);
+    } finally {
+      setGpsLoadingTarget('');
+    }
+  };
+
+  const handleSaveEditSto = async (e) => {
+    e.preventDefault();
+    if (!editingSto) return;
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/stos/${editingSto.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: editingSto.name,
+          region: editingSto.region,
+          lat: Number(editingSto.lat),
+          lng: Number(editingSto.lng),
+          geofence_radius_m: Number(editingSto.geofence_radius_m) || 350,
+          assigned_officer: editingSto.assigned_officer,
+          korlap_name: editingSto.korlap_name,
+          operation_mode: editingSto.operation_mode,
+          has_monthly_tank: Boolean(editingSto.has_monthly_tank),
+        }),
+      });
+      if (res.ok) {
+        setEditingSto(null);
+        await onRefresh();
+      }
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSaveSheetConfig = async (e) => {
@@ -356,75 +409,112 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
           </div>
 
           {showNewSto && (
-            <form onSubmit={handleCreateSto} className="space-y-3 rounded-3xl border border-sky-200 bg-sky-50/70 p-5">
-              <div className="text-xs font-extrabold text-sky-950">
-                Tambah STO Baru (Otomatis dibuat 1 Sumur, 1 EGB, 1 IGB &amp; disinkron ke Google Sheet)
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <input
-                  required
-                  placeholder="Kode (mis: STO-BGR)"
-                  value={newSto.code}
-                  onChange={(e) => setNewSto({ ...newSto, code: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <input
-                  required
-                  placeholder="Nama STO (mis: STO Bogor)"
-                  value={newSto.name}
-                  onChange={(e) => setNewSto({ ...newSto, name: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <input
-                  placeholder="Witel / Area (mis: Witel Bogor)"
-                  value={newSto.region}
-                  onChange={(e) => setNewSto({ ...newSto, region: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Latitude (mis: -6.2000)"
-                  value={newSto.lat}
-                  onChange={(e) => setNewSto({ ...newSto, lat: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <input
-                  type="number"
-                  step="any"
-                  placeholder="Longitude (mis: 106.8166)"
-                  value={newSto.lng}
-                  onChange={(e) => setNewSto({ ...newSto, lng: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <input
-                  type="number"
-                  placeholder="Radius Geofence (meter)"
-                  value={newSto.geofence_radius_m}
-                  onChange={(e) => setNewSto({ ...newSto, geofence_radius_m: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <input
-                  placeholder="Nama Petugas Default"
-                  value={newSto.assigned_officer}
-                  onChange={(e) => setNewSto({ ...newSto, assigned_officer: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <input
-                  placeholder="Nama Korlap Penanggung Jawab"
-                  value={newSto.korlap_name}
-                  onChange={(e) => setNewSto({ ...newSto, korlap_name: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
-                />
-                <select
-                  value={newSto.operation_mode}
-                  onChange={(e) => setNewSto({ ...newSto, operation_mode: e.target.value })}
-                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+            <form onSubmit={handleCreateSto} className="space-y-3 rounded-3xl border border-sky-200 bg-sky-50/70 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-extrabold text-sky-950">
+                  Tambah STO Baru (Otomatis dibuat 1 Sumur, 1 EGB, 1 IGB)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleUseMyGps('new')}
+                  disabled={gpsLoadingTarget === 'new'}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500"
                 >
-                  <option value="24/7">24/7 (3x cek/hari)</option>
-                  <option value="12/5">12/5 (1x cek/hari)</option>
-                </select>
-                <label className="flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium">
+                  <Navigation className="h-3.5 w-3.5" />
+                  {gpsLoadingTarget === 'new' ? 'Membaca GPS...' : 'Gunakan GPS Saya'}
+                </button>
+              </div>
+              {gpsFillMsg && <div className="text-[11px] font-semibold text-sky-800">{gpsFillMsg}</div>}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Kode STO *</label>
+                  <input
+                    required
+                    placeholder="Mis: STO-BGR atau BOO"
+                    value={newSto.code}
+                    onChange={(e) => setNewSto({ ...newSto, code: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Nama STO *</label>
+                  <input
+                    required
+                    placeholder="Mis: STO Bogor"
+                    value={newSto.name}
+                    onChange={(e) => setNewSto({ ...newSto, name: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Witel / Area</label>
+                  <input
+                    placeholder="Mis: Witel Bogor"
+                    value={newSto.region}
+                    onChange={(e) => setNewSto({ ...newSto, region: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Radius Geofence (meter)</label>
+                  <input
+                    type="number"
+                    placeholder="350"
+                    value={newSto.geofence_radius_m}
+                    onChange={(e) => setNewSto({ ...newSto, geofence_radius_m: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Latitude Lokasi STO</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={newSto.lat}
+                    onChange={(e) => setNewSto({ ...newSto, lat: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Longitude Lokasi STO</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={newSto.lng}
+                    onChange={(e) => setNewSto({ ...newSto, lng: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Petugas Default</label>
+                  <input
+                    placeholder="Nama Petugas"
+                    value={newSto.assigned_officer}
+                    onChange={(e) => setNewSto({ ...newSto, assigned_officer: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Korlap Penanggung Jawab</label>
+                  <input
+                    placeholder="Nama Korlap"
+                    value={newSto.korlap_name}
+                    onChange={(e) => setNewSto({ ...newSto, korlap_name: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Pola Shift</label>
+                  <select
+                    value={newSto.operation_mode}
+                    onChange={(e) => setNewSto({ ...newSto, operation_mode: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="24/7">24/7 (3x cek/hari)</option>
+                    <option value="12/5">12/5 (1x cek/hari)</option>
+                  </select>
+                </div>
+                <label className="mt-5 flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium">
                   <input
                     type="checkbox"
                     checked={newSto.has_monthly_tank}
@@ -437,16 +527,106 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                 <button
                   type="button"
                   onClick={() => setShowNewSto(false)}
-                  className="rounded-xl border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold"
+                  className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-sky-600 px-4 py-1.5 text-xs font-bold text-white"
+                  className="min-h-[40px] rounded-xl bg-sky-600 px-5 py-1.5 text-xs font-bold text-white"
                 >
                   Simpan STO
+                </button>
+              </div>
+            </form>
+          )}
+
+          {editingSto && (
+            <form onSubmit={handleSaveEditSto} className="space-y-3 rounded-3xl border border-amber-300 bg-amber-50/70 p-4 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-extrabold text-amber-950">Edit STO {editingSto.code}</div>
+                <button
+                  type="button"
+                  onClick={() => handleUseMyGps('edit')}
+                  disabled={gpsLoadingTarget === 'edit'}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-500"
+                >
+                  <Navigation className="h-3.5 w-3.5" />
+                  {gpsLoadingTarget === 'edit' ? 'Membaca GPS...' : 'Set GPS Lokasi Saya'}
+                </button>
+              </div>
+              {gpsFillMsg && <div className="text-[11px] font-semibold text-amber-900">{gpsFillMsg}</div>}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Nama STO</label>
+                  <input
+                    required
+                    value={editingSto.name}
+                    onChange={(e) => setEditingSto({ ...editingSto, name: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Radius Geofence (m)</label>
+                  <input
+                    type="number"
+                    value={editingSto.geofence_radius_m}
+                    onChange={(e) => setEditingSto({ ...editingSto, geofence_radius_m: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Latitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editingSto.lat}
+                    onChange={(e) => setEditingSto({ ...editingSto, lat: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Longitude</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editingSto.lng}
+                    onChange={(e) => setEditingSto({ ...editingSto, lng: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Petugas</label>
+                  <input
+                    value={editingSto.assigned_officer}
+                    onChange={(e) => setEditingSto({ ...editingSto, assigned_officer: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700">Korlap</label>
+                  <input
+                    value={editingSto.korlap_name}
+                    onChange={(e) => setEditingSto({ ...editingSto, korlap_name: e.target.value })}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingSto(null)}
+                  className="min-h-[40px] rounded-xl border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-h-[40px] rounded-xl bg-amber-600 px-5 py-1.5 text-xs font-bold text-white"
+                >
+                  Simpan Perubahan
                 </button>
               </div>
             </form>
@@ -506,6 +686,17 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                   >
                     <Fuel className="h-3.5 w-3.5" />
                     Tangki Bulanan: {sto.has_monthly_tank ? 'Ya' : 'Tidak'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setEditingSto({ ...sto });
+                      setGpsFillMsg('');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100"
+                  >
+                    <Pencil className="h-3 w-3" /> Edit / Set GPS
                   </button>
                 </div>
               </div>

@@ -303,36 +303,36 @@ export default function RealtimeCameraModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 p-0 backdrop-blur-xs sm:p-4"
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleBlockedDrop}
     >
-      <div className="w-full max-w-3xl overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 text-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-400">
+      <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-slate-900 text-white shadow-2xl sm:h-auto sm:max-h-[92vh] sm:max-w-3xl sm:rounded-2xl sm:border sm:border-slate-700">
+        <div className="flex shrink-0 items-center justify-between border-b border-slate-800 px-4 py-3 sm:px-5 sm:py-3.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/20 text-emerald-400">
               <Camera className="h-4 w-4" />
             </span>
-            <div>
-              <h3 className="text-sm font-semibold text-white">Kamera Real-Time — {pointLabel}</h3>
-              <p className="text-xs text-slate-400">
-                Wajib tangkapan langsung • Tanpa galeri • Watermark otomatis tertanam
+            <div className="min-w-0">
+              <h3 className="truncate text-sm font-semibold text-white">Kamera — {pointLabel}</h3>
+              <p className="truncate text-[11px] text-slate-400">
+                Kamera langsung • Tanpa galeri • Watermark otomatis
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="bg-amber-500/10 px-5 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-[11px] text-amber-200 sm:px-5 sm:py-2 sm:text-xs">
           <span className="flex items-center gap-1.5 font-medium">
-            <ShieldCheck className="h-4 w-4 text-emerald-400" />
-            Aturan Foto: Kamera Real-Time (Galeri Dinonaktifkan) &amp; Anti-Fake GPS Aktif
+            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+            Kamera Real-Time (Galeri Diblokir)
           </span>
           {mode === 'live' ? (
             <button
@@ -348,42 +348,42 @@ export default function RealtimeCameraModal({
               onClick={() => setMode('connecting')}
               className="inline-flex items-center gap-1 rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
             >
-              <Radio className="h-3 w-3 text-cyan-400" /> Mode Viewfinder Real-Time Virtual
+              <Radio className="h-3 w-3 text-cyan-400" /> Viewfinder Virtual
             </button>
           )}
         </div>
 
         {cameraError && (
-          <div className="border-b border-slate-800 bg-sky-950/60 px-5 py-2 text-xs text-sky-200">
+          <div className="shrink-0 border-b border-slate-800 bg-sky-950/60 px-4 py-2 text-[11px] text-sky-200 sm:px-5 sm:text-xs">
             {cameraError}
           </div>
         )}
 
         {galleryWarning && (
-          <div className="flex items-center gap-2 border-b border-red-800 bg-red-950/80 px-5 py-2 text-xs font-medium text-red-200">
+          <div className="flex shrink-0 items-center gap-2 border-b border-red-800 bg-red-950/80 px-4 py-2 text-xs font-medium text-red-200 sm:px-5">
             <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
             {galleryWarning}
           </div>
         )}
 
-        <div className="relative bg-black">
+        <div className="relative flex-1 bg-black sm:flex-none">
           <video
             ref={videoRef}
             playsInline
             muted
-            className={`h-[340px] w-full object-cover sm:h-[400px] ${mode === 'live' ? 'block' : 'hidden'}`}
+            className={`h-full w-full object-cover sm:h-[400px] ${mode === 'live' ? 'block' : 'hidden'}`}
           />
           <canvas
             ref={simCanvasRef}
             width={960}
             height={540}
-            className={`h-[340px] w-full object-cover sm:h-[400px] ${mode === 'virtual' ? 'block' : 'hidden'}`}
+            className={`h-full w-full object-cover sm:h-[400px] ${mode === 'virtual' ? 'block' : 'hidden'}`}
           />
 
           {/* Live preview watermark overlay matching burned-in pixels */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 border-l-4 border-emerald-400 bg-slate-950/85 px-4 py-2.5 font-mono text-[11px] leading-relaxed text-slate-100">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-cyan-300 font-semibold">
-              <span>PREVIEW WATERMARK REAL-TIME</span>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 border-l-4 border-emerald-400 bg-slate-950/85 px-3 py-2 font-mono text-[10px] leading-snug text-slate-100 sm:px-4 sm:py-2.5 sm:text-[11px] sm:leading-relaxed">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-cyan-300">
+              <span>PREVIEW WATERMARK</span>
               <span className="text-emerald-400">GPS TERVERIFIKASI</span>
             </div>
             <div className="mt-1 grid grid-cols-1 gap-x-4 sm:grid-cols-2">
@@ -392,33 +392,33 @@ export default function RealtimeCameraModal({
               <div>
                 GPS: {gps ? `${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)` : '-'}
               </div>
-              <div>Titik: {pointLabel}</div>
-              <div className="sm:col-span-2">
+              <div className="truncate">Titik: {pointLabel}</div>
+              <div className="truncate sm:col-span-2">
                 STO: {stoCode} — {stoName}
               </div>
             </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 bg-slate-900 px-5 py-4">
-          <div className="text-xs text-slate-400">
+        <div className="flex shrink-0 flex-col-reverse gap-2 border-t border-slate-800 bg-slate-900 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-4">
+          <div className="hidden text-xs text-slate-400 sm:block">
             Galeri file <span className="font-semibold text-red-400">diblokir</span> sesuai standar audit SIPAS.
           </div>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              className="min-h-[44px] rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800"
             >
               Batal
             </button>
             <button
               type="button"
               onClick={capturePhoto}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-emerald-950/50 transition hover:bg-emerald-500"
+              className="flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-emerald-950/50 transition active:bg-emerald-700 hover:bg-emerald-500 sm:flex-none"
             >
               <Camera className="h-4 w-4" />
-              Ambil Foto Real-Time + Watermark
+              Ambil Foto + Watermark
             </button>
           </div>
         </div>
