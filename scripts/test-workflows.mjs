@@ -303,7 +303,7 @@ try {
   assert.ok(remLogs.some((l) => l.recipient_role === 'TIM_OM'));
   assert.ok(remLogs.some((l) => l.recipient_role === 'KORLAP'));
 
-  console.log('10. Telegram Bot Interactive Commands (/start, /id, /status, /sto) & Secret Redaction...');
+  console.log('10. Telegram Bot Multi-User (/start, callback buttons, /temuan, /riwayat, subscribers) & Secret Redaction...');
   const webhookHealth = await api('/api/telegram/webhook');
   assert.equal(webhookHealth.status, 200);
   assert.equal(webhookHealth.data.ok, true);
@@ -314,15 +314,67 @@ try {
       dryRun: true,
       message: {
         chat: { id: 987654321, type: 'private' },
-        from: { first_name: 'Anzis' },
+        from: { first_name: 'Anzis', username: 'anzis_19' },
         text: '/start',
       },
     }),
   });
   assert.equal(startCmd.status, 200);
   assert.equal(startCmd.data.handled, true);
+  assert.equal(startCmd.data.subscriberChanged, true);
   assert.ok(startCmd.data.replyText.includes('987654321'));
-  assert.ok(startCmd.data.replyText.includes('/status'));
+  assert.ok(startCmd.data.replyText.includes('AKTIF'));
+  assert.ok(Array.isArray(startCmd.data.replyMarkup?.inline_keyboard));
+
+  const subList1 = await api('/api/telegram/subscribers');
+  assert.equal(subList1.status, 200);
+  assert.ok(subList1.data.subscribers.some((s) => s.chat_id === '987654321' && s.active === 1));
+
+  const helpCmd = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      message: {
+        chat: { id: 987654321, type: 'private' },
+        text: '/bantuan',
+      },
+    }),
+  });
+  assert.equal(helpCmd.status, 200);
+  assert.ok(helpCmd.data.replyText.includes('/status'));
+  assert.ok(helpCmd.data.replyText.includes('/temuan'));
+  assert.ok(helpCmd.data.replyText.includes('/riwayat'));
+
+  const cbTemuan = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      callback_query: {
+        id: 'cb-1',
+        from: { first_name: 'Anzis' },
+        message: { chat: { id: 987654321, type: 'private' } },
+        data: 'cmd:temuan',
+      },
+    }),
+  });
+  assert.equal(cbTemuan.status, 200);
+  assert.equal(cbTemuan.data.handled, true);
+  assert.ok(cbTemuan.data.replyText.includes('TMN-'));
+
+  const cbRiwayat = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      callback_query: {
+        id: 'cb-2',
+        from: { first_name: 'Anzis' },
+        message: { chat: { id: 987654321, type: 'private' } },
+        data: 'cmd:riwayat',
+      },
+    }),
+  });
+  assert.equal(cbRiwayat.status, 200);
+  assert.ok(cbRiwayat.data.replyText.includes('REMINDER TEMUAN') || cbRiwayat.data.replyText.includes('UPDATE OM'));
 
   const statusCmd = await api('/api/telegram/webhook', {
     method: 'POST',
@@ -366,11 +418,34 @@ try {
   assert.equal(groupChatter.status, 200);
   assert.equal(groupChatter.data.handled, false);
 
+  const stopCmd = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      message: {
+        chat: { id: 987654321, type: 'private' },
+        text: '/stop',
+      },
+    }),
+  });
+  assert.equal(stopCmd.status, 200);
+  assert.equal(stopCmd.data.subscriberChanged, true);
+  const subList2 = await api('/api/telegram/subscribers');
+  assert.ok(subList2.data.subscribers.some((s) => s.chat_id === '987654321' && s.active === 0));
+
+  const subId = subList2.data.subscribers.find((s) => s.chat_id === '987654321').id;
+  const reactivate = await api(`/api/telegram/subscribers/${subId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ active: true }),
+  });
+  assert.equal(reactivate.status, 200);
+  assert.equal(reactivate.data.subscriber.active, 1);
+
   const savedSettings = await api('/api/settings', {
     method: 'PUT',
     body: JSON.stringify({
       telegram_bot_token: '123456789:SECRET_TOKEN_SAMPLE_VALUE',
-      telegram_om_chat_id: '-10011223344',
+      telegram_om_chat_id: '-10011223344, 6874834483',
       finding_reminder_minutes: '15',
     }),
   });

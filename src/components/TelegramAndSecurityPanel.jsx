@@ -4,11 +4,13 @@ import {
   AlertTriangle,
   Bot,
   Check,
+  Megaphone,
   Radio,
   Send,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Users,
 } from 'lucide-react';
 import { formatWib } from '../utils/format';
 
@@ -17,6 +19,7 @@ export default function TelegramAndSecurityPanel({
   securityLogs,
   settings,
   telegramStatus,
+  subscribers = [],
   onRefresh,
 }) {
   const [botToken, setBotToken] = useState('');
@@ -28,6 +31,7 @@ export default function TelegramAndSecurityPanel({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [broadcasting, setBroadcasting] = useState(false);
   const [feedback, setFeedback] = useState(null); // { ok, text }
   const [diagnostics, setDiagnostics] = useState(null);
 
@@ -184,23 +188,70 @@ export default function TelegramAndSecurityPanel({
     }
   };
 
+  const handleBroadcastSummary = async () => {
+    setBroadcasting(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/telegram/broadcast-summary', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        setFeedback({ ok: false, text: data.error || 'Gagal mengirim ringkasan live ke Telegram.' });
+        return;
+      }
+      setFeedback({
+        ok: true,
+        text: 'Ringkasan live patroli & temuan OM berhasil dikirim ke semua penerima Telegram.',
+      });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({ ok: false, text: err.message });
+    } finally {
+      setBroadcasting(false);
+    }
+  };
+
+  const handleToggleSubscriber = async (sub) => {
+    await fetch(`/api/telegram/subscribers/${sub.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active: !sub.active }),
+    });
+    await onRefresh();
+  };
+
+  const handleDeleteSubscriber = async (subId) => {
+    await fetch(`/api/telegram/subscribers/${subId}`, { method: 'DELETE' });
+    await onRefresh();
+  };
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Telegram Bot Chat Feed */}
       <div className="space-y-4 lg:col-span-7">
         <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
-          <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-600 text-white">
-              <Bot className="h-5 w-5" />
-            </span>
-            <div>
-              <h2 className="text-base font-extrabold text-slate-900">
-                Riwayat Bot Telegram (Tim OM &amp; Info Korlap)
-              </h2>
-              <p className="text-xs text-slate-500">
-                Ringkasan + foto untuk anomali patroli, lapor darurat, reminder SLA, dan slot terlewat.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-sky-600 text-white">
+                <Bot className="h-5 w-5" />
+              </span>
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  Riwayat Bot Telegram (Tim OM &amp; Info Korlap)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Ringkasan + foto untuk anomali patroli, lapor darurat, reminder SLA, dan slot terlewat.
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={handleBroadcastSummary}
+              disabled={broadcasting}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              <Megaphone className="h-3.5 w-3.5" />
+              {broadcasting ? 'Mengirim...' : 'Kirim Ringkasan Live'}
+            </button>
           </div>
 
           <div className="mt-4 space-y-3.5">
@@ -349,26 +400,29 @@ export default function TelegramAndSecurityPanel({
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <div>
-              <label className="block text-[11px] font-bold text-slate-600">Chat ID Tim OM</label>
+              <label className="block text-[11px] font-bold text-slate-600">Chat ID Tim OM (Grup / Banyak ID)</label>
               <input
                 type="text"
                 value={omChatId}
                 onChange={(e) => setOmChatId(e.target.value)}
-                placeholder="-100... atau ID pribadi"
+                placeholder="-100... atau pisah koma (id1, id2)"
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
             <div>
-              <label className="block text-[11px] font-bold text-slate-600">Chat ID Korlap</label>
+              <label className="block text-[11px] font-bold text-slate-600">Chat ID Korlap (Grup / Banyak ID)</label>
               <input
                 type="text"
                 value={korlapChatId}
                 onChange={(e) => setKorlapChatId(e.target.value)}
-                placeholder="-100... atau ID pribadi"
+                placeholder="-100... atau pisah koma (id1, id2)"
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
           </div>
+          <p className="text-[10px] text-slate-500">
+            Untuk tim berjumlah banyak, masukkan <strong>Chat ID Grup Telegram</strong> (<code>-100...</code>), pisahkan banyak ID dengan tanda koma, atau biarkan petugas klik <code>/start</code> di bot agar otomatis terdaftar di bawah.
+          </p>
 
           <div>
             <label className="block text-[11px] font-bold text-slate-600">
@@ -432,6 +486,69 @@ export default function TelegramAndSecurityPanel({
             </button>
           </div>
         </form>
+
+        <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-sky-600" />
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Penerima Bot Telegram ({subscribers.filter((s) => s.active).length} Aktif)
+              </h3>
+            </div>
+            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700">
+              Auto via /start
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Setiap petugas atau grup yang mengirim <code>/start</code> / <code>/daftar</code> ke bot otomatis
+            terdaftar di sini dan ikut tersinkron ke tab <code>Bot_Subscribers</code> Google Sheet.
+          </p>
+          <div className="mt-3 max-h-56 space-y-2 overflow-y-auto">
+            {subscribers.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-[11px] text-slate-400">
+                Belum ada user/grup yang mengetik /start ke bot.
+              </div>
+            ) : (
+              subscribers.map((sub) => (
+                <div
+                  key={sub.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-bold text-slate-900">
+                      {sub.display_name || 'Tanpa Nama'}{' '}
+                      {sub.username ? <span className="font-normal text-slate-500">@{sub.username}</span> : null}
+                    </div>
+                    <div className="font-mono text-[10px] text-slate-500">
+                      ID: {sub.chat_id} • {sub.chat_type}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSubscriber(sub)}
+                      className={`rounded-lg px-2.5 py-1 text-[10px] font-bold ${
+                        sub.active
+                          ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                      }`}
+                    >
+                      {sub.active ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSubscriber(sub.id)}
+                      title="Hapus penerima"
+                      className="rounded-lg border border-red-200 bg-white p-1 text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
 
         <div className="rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs sm:p-6">
           <h3 className="text-sm font-extrabold text-slate-900">Audit Keamanan GPS &amp; Anti-Galeri</h3>

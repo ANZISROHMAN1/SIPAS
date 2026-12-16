@@ -43,6 +43,7 @@ export default function App() {
     securityLogs: [],
     settings: {},
     telegramStatus: {},
+    subscribers: [],
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -424,6 +425,7 @@ export default function App() {
                 securityLogs={data.securityLogs}
                 settings={data.settings}
                 telegramStatus={data.telegramStatus}
+                subscribers={data.subscribers || []}
                 onRefresh={fetchDashboard}
               />
             ) : activeTab === 'flowchart' ? (

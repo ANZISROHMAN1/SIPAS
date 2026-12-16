@@ -139,6 +139,18 @@ export function initSchema() {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS bot_subscribers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chat_id TEXT UNIQUE NOT NULL,
+      chat_type TEXT NOT NULL DEFAULT 'private',
+      display_name TEXT NOT NULL DEFAULT '',
+      username TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'ALL',
+      active INTEGER NOT NULL DEFAULT 1,
+      subscribed_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL
+    );
   `);
 
   // Idempotent migrations for existing local SQLite databases

@@ -5,14 +5,18 @@ import cors from 'cors';
 import { db, initSchema, seedInitialData, ensureDefaultPointsForSto } from './db.js';
 import { IS_VERCEL, UPLOADS_DIR, ensureDirectories, validateGpsReading, saveBase64Photo, formatWibTime } from './utils.js';
 import {
+  broadcastLiveSummaryToTelegram,
   dispatchTelegramNotification,
   getPublicTelegramStatus,
+  getTargetChatIdsForRole,
   getTelegramConfig,
   getTelegramDiagnostics,
   handleTelegramUpdate,
+  listBotSubscribers,
   pollTelegramUpdatesOnce,
   sendTelegramTestMessage,
   setupTelegramBot,
+  webhookUpdateNeedsDbHydration,
 } from './telegram.js';
 import {
   syncAllToGoogleSheet,
@@ -35,9 +39,14 @@ app.use(express.json({ limit: '25mb' }));
 app.use('/uploads', express.static(UPLOADS_DIR));
 
 app.use('/api', async (req, _res, next) => {
-  if (req.path !== '/health') {
-    await ensureHydratedFromGoogleSheet();
+  if (req.path === '/health') return next();
+  if (req.path === '/telegram/webhook' && req.method === 'POST') {
+    if (webhookUpdateNeedsDbHydration(req.body)) {
+      await ensureHydratedFromGoogleSheet({ refreshIfStale: true, maxAgeMs: 15000 });
+    }
+    return next();
   }
+  await ensureHydratedFromGoogleSheet();
   next();
 });
 
@@ -167,7 +176,9 @@ async function sendFindingReminderNotification(finding, { reason = 'AUTO_SLA' } 
 
   const cfg = getTelegramConfig();
   let korlapRes = null;
-  if (!cfg.korlapChatId || cfg.korlapChatId !== cfg.omChatId) {
+  const remainingKorlap = getTargetChatIdsForRole('KORLAP', omRes.deliveredChatIds || []);
+  const shouldLogKorlapSim = !cfg.botToken && (!cfg.korlapChatId || cfg.korlapChatId !== cfg.omChatId);
+  if (remainingKorlap.length > 0 || shouldLogKorlapSim) {
     korlapRes = await dispatchTelegramNotification({
       recipientRole: 'KORLAP',
       eventType: 'REMINDER_TEMUAN',
@@ -175,6 +186,7 @@ async function sendFindingReminderNotification(finding, { reason = 'AUTO_SLA' } 
       slotId: finding.slot_id || null,
       findingId: finding.id,
       messageText,
+      excludeChatIds: omRes.deliveredChatIds || [],
     });
   }
 
@@ -283,6 +295,7 @@ app.get('/api/dashboard', async (_req, res) => {
     .all();
 
   const { settings, telegramStatus } = buildSanitizedSettingsResponse();
+  const subscribers = listBotSubscribers();
 
   res.json({
     serverTime: new Date().toISOString(),
@@ -294,6 +307,7 @@ app.get('/api/dashboard', async (_req, res) => {
     securityLogs,
     settings,
     telegramStatus,
+    subscribers,
   });
 });
 
@@ -821,8 +835,8 @@ app.post('/api/slots/:id/submit', async (req, res) => {
       messageText: anomalyMsg,
     });
 
-    const cfg = getTelegramConfig();
-    if (cfg.korlapChatId && cfg.korlapChatId !== cfg.omChatId) {
+    const remainingKorlap = getTargetChatIdsForRole('KORLAP', telegramResult.deliveredChatIds || []);
+    if (remainingKorlap.length > 0) {
       await dispatchTelegramNotification({
         recipientRole: 'KORLAP',
         eventType: 'ANOMALI_PATROLI',
@@ -830,6 +844,7 @@ app.post('/api/slots/:id/submit', async (req, res) => {
         slotId,
         findingId,
         messageText: anomalyMsg,
+        excludeChatIds: telegramResult.deliveredChatIds || [],
       });
     }
   }
@@ -931,14 +946,15 @@ app.post('/api/emergency', async (req, res) => {
     messageText: emergencyMsg,
   });
 
-  const cfg = getTelegramConfig();
-  if (cfg.korlapChatId && cfg.korlapChatId !== cfg.omChatId) {
+  const remainingKorlap = getTargetChatIdsForRole('KORLAP', telegramResult.deliveredChatIds || []);
+  if (remainingKorlap.length > 0) {
     await dispatchTelegramNotification({
       recipientRole: 'KORLAP',
       eventType: 'LAPOR_DARURAT',
       stoId: sto.id,
       findingId,
       messageText: emergencyMsg,
+      excludeChatIds: telegramResult.deliveredChatIds || [],
     });
   }
 
@@ -1081,13 +1097,55 @@ app.post('/api/telegram/webhook', async (req, res) => {
     return res.status(401).json({ ok: false, error: 'Secret token webhook tidak cocok' });
   }
   try {
-    await sweepSlaAndReminders().catch(() => {});
+    if (webhookUpdateNeedsDbHydration(req.body)) {
+      await sweepSlaAndReminders().catch(() => {});
+    }
     const result = await handleTelegramUpdate(req.body, {
       dryRun: Boolean(req.body?.dryRun),
     });
+    if (result.subscriberChanged && !req.body?.dryRun) {
+      await ensureHydratedFromGoogleSheet().catch(() => {});
+      await flushOrQueueSheetSync().catch(() => {});
+    }
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(200).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/telegram/subscribers', (_req, res) => {
+  res.json({ subscribers: listBotSubscribers() });
+});
+
+app.patch('/api/telegram/subscribers/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const sub = db.prepare('SELECT * FROM bot_subscribers WHERE id = ?').get(id);
+  if (!sub) return res.status(404).json({ error: 'Penerima bot tidak ditemukan' });
+  const nextActive = req.body?.active !== undefined ? (req.body.active ? 1 : 0) : sub.active ? 0 : 1;
+  db.prepare('UPDATE bot_subscribers SET active = ?, last_seen_at = ? WHERE id = ?').run(
+    nextActive,
+    new Date().toISOString(),
+    id
+  );
+  await flushOrQueueSheetSync();
+  res.json({ subscriber: db.prepare('SELECT * FROM bot_subscribers WHERE id = ?').get(id) });
+});
+
+app.delete('/api/telegram/subscribers/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  db.prepare('DELETE FROM bot_subscribers WHERE id = ?').run(id);
+  await flushOrQueueSheetSync();
+  res.json({ ok: true });
+});
+
+app.post('/api/telegram/broadcast-summary', async (_req, res) => {
+  try {
+    await sweepSlaAndReminders().catch(() => {});
+    const result = await broadcastLiveSummaryToTelegram();
+    await flushOrQueueSheetSync();
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
   }
 });
 

@@ -27,6 +27,49 @@ function escapeHtml(value) {
     .replace(/>/g, '&gt;');
 }
 
+export function parseChatIdList(raw) {
+  const seen = new Set();
+  const list = [];
+  for (const part of String(raw || '').split(/[\s,;]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    list.push(trimmed);
+  }
+  return list;
+}
+
+export function listBotSubscribers() {
+  return db
+    .prepare('SELECT * FROM bot_subscribers ORDER BY active DESC, last_seen_at DESC, id DESC')
+    .all();
+}
+
+export function upsertBotSubscriber({
+  chatId,
+  chatType = 'private',
+  displayName = '',
+  username = '',
+  role = 'ALL',
+  active = 1,
+}) {
+  const cid = String(chatId || '').trim();
+  if (!cid) return null;
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO bot_subscribers (chat_id, chat_type, display_name, username, role, active, subscribed_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(chat_id) DO UPDATE SET
+       chat_type = excluded.chat_type,
+       display_name = COALESCE(NULLIF(excluded.display_name, ''), bot_subscribers.display_name),
+       username = COALESCE(NULLIF(excluded.username, ''), bot_subscribers.username),
+       role = excluded.role,
+       active = excluded.active,
+       last_seen_at = excluded.last_seen_at`
+  ).run(cid, chatType, displayName, username, role, active ? 1 : 0, nowIso, nowIso);
+  return db.prepare('SELECT * FROM bot_subscribers WHERE chat_id = ?').get(cid);
+}
+
 export function getTelegramConfig() {
   const settings = getSettingsMap();
   const dbToken = (settings.telegram_bot_token || '').trim();
@@ -56,6 +99,9 @@ export function getTelegramConfig() {
 
 export function getPublicTelegramStatus() {
   const cfg = getTelegramConfig();
+  const activeSubscriberCount = db
+    .prepare('SELECT COUNT(*) AS c FROM bot_subscribers WHERE active = 1')
+    .get().c;
   return {
     isVercel: IS_VERCEL,
     tokenConfigured: cfg.isConfigured,
@@ -64,8 +110,9 @@ export function getPublicTelegramStatus() {
     botUsername: cfg.botUsername,
     omChatId: cfg.omChatId,
     korlapChatId: cfg.korlapChatId,
-    omChatIdConfigured: Boolean(cfg.omChatId),
-    korlapChatIdConfigured: Boolean(cfg.korlapChatId),
+    omChatIdConfigured: Boolean(cfg.omChatId) || activeSubscriberCount > 0,
+    korlapChatIdConfigured: Boolean(cfg.korlapChatId) || activeSubscriberCount > 0,
+    activeSubscriberCount,
     hasEnvToken: Boolean((process.env.TELEGRAM_BOT_TOKEN || '').trim()),
   };
 }
@@ -89,18 +136,84 @@ export async function callTelegramApi(botToken, method, payload = null) {
   };
 }
 
-/** Send a text message with safe plain-text retry if entity parsing fails. */
-export async function sendTelegramText({ botToken, chatId, text, parseMode = 'Markdown' }) {
+/** Send a text message with optional inline keyboard and automatic plain-text fallback. */
+export async function sendTelegramText({
+  botToken,
+  chatId,
+  text,
+  parseMode = 'Markdown',
+  replyMarkup = null,
+}) {
   const payload = {
     chat_id: chatId,
     text,
     ...(parseMode ? { parse_mode: parseMode } : {}),
+    ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   };
   let res = await callTelegramApi(botToken, 'sendMessage', payload);
   if (!res.ok && parseMode && /can't parse entities/i.test(res.description || '')) {
-    res = await callTelegramApi(botToken, 'sendMessage', { chat_id: chatId, text });
+    res = await callTelegramApi(botToken, 'sendMessage', {
+      chat_id: chatId,
+      text,
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    });
   }
   return res;
+}
+
+export function getTargetChatIdsForRole(recipientRole, excludeChatIds = []) {
+  const cfg = getTelegramConfig();
+  const explicitRaw = recipientRole === 'KORLAP' ? cfg.korlapChatId : cfg.omChatId;
+  const explicitIds = parseChatIdList(explicitRaw);
+
+  const subscriberRows = db
+    .prepare(`SELECT chat_id FROM bot_subscribers WHERE active = 1 AND role IN ('ALL', ?)`)
+    .all(recipientRole === 'KORLAP' ? 'KORLAP' : 'TIM_OM');
+
+  const excluded = new Set((excludeChatIds || []).map((x) => String(x).trim()));
+  const seen = new Set();
+  const merged = [];
+
+  for (const id of [...explicitIds, ...subscriberRows.map((r) => String(r.chat_id).trim())]) {
+    if (!id || seen.has(id) || excluded.has(id)) continue;
+    seen.add(id);
+    merged.push(id);
+  }
+  return merged;
+}
+
+function buildPhotoPayloads(photos = []) {
+  const prepared = [];
+  for (const p of photos.slice(0, 4)) {
+    if (!p?.photo_path) continue;
+    let buffer = null;
+    let mimeType = 'image/jpeg';
+    let filename = 'patrol.jpg';
+    if (p.photo_path.startsWith('data:image/')) {
+      const match = p.photo_path.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
+      if (match) {
+        mimeType = `image/${match[1]}`;
+        buffer = Buffer.from(match[2], 'base64');
+        filename = `patrol.${match[1] === 'jpeg' ? 'jpg' : match[1]}`;
+      }
+    } else if (p.photo_path.startsWith('/uploads/')) {
+      const rel = p.photo_path.replace(/^\/uploads\//, '');
+      const absPath = path.join(DATA_DIR, 'uploads', rel);
+      if (fs.existsSync(absPath)) {
+        buffer = fs.readFileSync(absPath);
+        filename = rel;
+      }
+    }
+    if (buffer) {
+      prepared.push({
+        buffer,
+        mimeType,
+        filename,
+        caption: p.label || 'Bukti Foto Patroli SIPAS',
+      });
+    }
+  }
+  return prepared;
 }
 
 export async function dispatchTelegramNotification({
@@ -111,65 +224,61 @@ export async function dispatchTelegramNotification({
   findingId = null,
   messageText,
   photos = [],
+  excludeChatIds = [],
 }) {
   const cfg = getTelegramConfig();
   const botToken = cfg.botToken;
-  const chatId = recipientRole === 'KORLAP' ? cfg.korlapChatId : cfg.omChatId;
+  const targetChatIds = getTargetChatIdsForRole(recipientRole, excludeChatIds);
 
   let deliveryMode = 'SIMULATED';
   let deliveryStatus = 'SENT';
   let telegramResponse = 'Disimpan di Log Bot Telegram SIPAS (mode lokal/simulasi)';
+  const deliveredChatIds = [];
 
-  if (botToken && chatId) {
+  if (botToken && targetChatIds.length > 0) {
     deliveryMode = 'TELEGRAM_API';
-    try {
-      const msgRes = await sendTelegramText({
-        botToken,
-        chatId,
-        text: messageText,
-        parseMode: 'Markdown',
-      });
-      if (!msgRes.ok) {
-        deliveryStatus = 'FAILED';
-        telegramResponse = msgRes.description || JSON.stringify(msgRes);
-      } else {
-        telegramResponse = `Message ID ${msgRes.result?.message_id || 'OK'} terkirim`;
-        for (const p of photos.slice(0, 4)) {
-          if (!p?.photo_path) continue;
-          let blob = null;
-          let filename = 'patrol.jpg';
-          if (p.photo_path.startsWith('data:image/')) {
-            const match = p.photo_path.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
-            if (match) {
-              blob = new Blob([Buffer.from(match[2], 'base64')], { type: `image/${match[1]}` });
-              filename = `patrol.${match[1] === 'jpeg' ? 'jpg' : match[1]}`;
-            }
-          } else {
-            const rel = p.photo_path.replace(/^\/uploads\//, '');
-            const absPath = path.join(DATA_DIR, 'uploads', rel);
-            if (fs.existsSync(absPath)) {
-              blob = new Blob([fs.readFileSync(absPath)], { type: 'image/jpeg' });
-              filename = rel;
-            }
-          }
-          if (blob) {
-            const form = new FormData();
-            form.append('chat_id', chatId);
-            form.append('photo', blob, filename);
-            form.append('caption', p.label || 'Bukti Foto Patroli SIPAS');
-            await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
-              method: 'POST',
-              body: form,
-            });
-          }
+    const photoPayloads = buildPhotoPayloads(photos);
+    const errors = [];
+
+    for (const chatId of targetChatIds) {
+      try {
+        const msgRes = await sendTelegramText({
+          botToken,
+          chatId,
+          text: messageText,
+          parseMode: 'Markdown',
+        });
+        if (!msgRes.ok) {
+          errors.push(`${chatId}: ${msgRes.description || 'Gagal'}`);
+          continue;
         }
+        deliveredChatIds.push(chatId);
+        for (const p of photoPayloads) {
+          const form = new FormData();
+          form.append('chat_id', chatId);
+          form.append('photo', new Blob([p.buffer], { type: p.mimeType }), p.filename);
+          form.append('caption', p.caption);
+          await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+            method: 'POST',
+            body: form,
+          });
+        }
+      } catch (err) {
+        errors.push(`${chatId}: ${err.message}`);
       }
-    } catch (err) {
-      deliveryStatus = 'FAILED';
-      telegramResponse = err.message;
     }
-  } else if (botToken && !chatId) {
-    telegramResponse = `Disimpan lokal (Chat ID ${recipientRole} belum diisi)`;
+
+    if (deliveredChatIds.length === 0) {
+      deliveryStatus = 'FAILED';
+      telegramResponse = errors.join('; ') || 'Gagal mengirim ke Telegram API';
+    } else if (errors.length > 0) {
+      deliveryStatus = 'PARTIAL';
+      telegramResponse = `${deliveredChatIds.length}/${targetChatIds.length} target terkirim (Gagal: ${errors.join('; ')})`;
+    } else {
+      telegramResponse = `${deliveredChatIds.length}/${targetChatIds.length} target Telegram terkirim`;
+    }
+  } else if (botToken && targetChatIds.length === 0) {
+    telegramResponse = `Disimpan lokal (belum ada Chat ID ${recipientRole} / subscriber bot aktif)`;
   }
 
   const now = new Date().toISOString();
@@ -197,6 +306,29 @@ export async function dispatchTelegramNotification({
     deliveryMode,
     deliveryStatus,
     telegramResponse,
+    deliveredChatIds,
+    targetCount: targetChatIds.length,
+  };
+}
+
+function buildMainInlineKeyboard({ isSubscribed = true } = {}) {
+  return {
+    inline_keyboard: [
+      [
+        { text: '📊 Status Patroli', callback_data: 'cmd:status' },
+        { text: '🏢 Daftar STO', callback_data: 'cmd:sto' },
+      ],
+      [
+        { text: '🚨 Temuan OM', callback_data: 'cmd:temuan' },
+        { text: '📜 Riwayat Log', callback_data: 'cmd:riwayat' },
+      ],
+      [
+        { text: '🆔 Cek Chat ID', callback_data: 'cmd:id' },
+        isSubscribed
+          ? { text: '🔕 Stop Notifikasi', callback_data: 'cmd:stop' }
+          : { text: '🔔 Aktifkan Notifikasi', callback_data: 'cmd:daftar' },
+      ],
+    ],
   };
 }
 
@@ -218,8 +350,9 @@ function buildLiveStatusMessage() {
   const totalOpenFindings = db
     .prepare(`SELECT COUNT(*) AS c FROM findings WHERE status != 'DITUTUP'`)
     .get().c;
+  const activeSubs = db.prepare('SELECT COUNT(*) AS c FROM bot_subscribers WHERE active = 1').get().c;
 
-  let lines = [
+  const lines = [
     '<b>Status Live SIPAS — Sistem Patroli STO</b>',
     `<i>Waktu: ${escapeHtml(formatWibTime())}</i>`,
     '',
@@ -229,10 +362,11 @@ function buildLiveStatusMessage() {
     `• Slot Temuan Anomali: <b>${counts.TEMUAN || 0}</b>`,
     `• Slot Terlewat (Korlap): <b>${counts.TERLEWAT || 0}</b>`,
     `• Antrian Tim OM Terbuka: <b>${totalOpenFindings}</b>`,
+    `• Penerima Notif Terdaftar: <b>${activeSubs}</b>`,
   ];
 
   if (openFindings.length > 0) {
-    lines.push('', '<b>Temuan OM Terbaru:</b>');
+    lines.push('', '<b>Temuan OM Terbuka:</b>');
     for (const f of openFindings) {
       lines.push(
         `• <code>${escapeHtml(f.code)}</code> [${escapeHtml(f.sto_code)}] — ${escapeHtml(f.title)} (<i>${escapeHtml(
@@ -269,9 +403,85 @@ function buildStoListMessage() {
   return lines.join('\n');
 }
 
-/** Build an HTML response string for an incoming Telegram command or message. */
-export function buildTelegramReply(message) {
-  const text = (message?.text || '').trim();
+function buildFindingsListMessage() {
+  const rows = db
+    .prepare(
+      `SELECT f.code, f.source, f.title, f.description, f.urgency, f.status, f.reported_by, f.reported_at, f.reminder_count, s.code AS sto_code
+       FROM findings f JOIN stos s ON s.id = f.sto_id
+       ORDER BY CASE WHEN f.status != 'DITUTUP' THEN 0 ELSE 1 END, f.reported_at DESC
+       LIMIT 8`
+    )
+    .all();
+
+  if (rows.length === 0) {
+    return '<b>Daftar Temuan OM</b>\nBelum ada temuan anomali maupun Lapor Darurat.';
+  }
+
+  const lines = [`<b>Daftar Temuan &amp; Lapor Darurat (${rows.length} Terbaru):</b>`];
+  for (const f of rows) {
+    const tag = f.status === 'DITUTUP' ? '✅ DITUTUP' : `🚨 ${f.status.replace(/_/g, ' ')}`;
+    lines.push(
+      '',
+      `${tag} — <code>${escapeHtml(f.code)}</code> [<b>${escapeHtml(f.sto_code)}</b>]`,
+      `${escapeHtml(f.title)}`,
+      `<i>Detail:</i> ${escapeHtml(f.description)}`,
+      `<i>Pelapor:</i> ${escapeHtml(f.reported_by)} • <i>Waktu:</i> ${escapeHtml(formatWibTime(f.reported_at))}`
+    );
+  }
+  return lines.join('\n');
+}
+
+function buildRecentLogsMessage() {
+  const logs = db
+    .prepare(
+      `SELECT tl.recipient_role, tl.event_type, tl.message_text, tl.created_at, s.code AS sto_code
+       FROM telegram_logs tl LEFT JOIN stos s ON s.id = tl.sto_id
+       ORDER BY tl.created_at DESC, tl.id DESC
+       LIMIT 6`
+    )
+    .all();
+
+  if (logs.length === 0) {
+    return '<b>Riwayat Bot Telegram SIPAS</b>\nBelum ada log notifikasi yang tercatat.';
+  }
+
+  const lines = [`<b>Riwayat Notifikasi SIPAS Terbaru (${logs.length}):</b>`];
+  for (const l of logs) {
+    const cleanSnippet = l.message_text.replace(/\*/g, '').split('\n').slice(0, 3).join(' | ');
+    lines.push(
+      '',
+      `• <b>[${escapeHtml(l.recipient_role)} • ${escapeHtml(l.event_type.replace(/_/g, ' '))}]</b> ${
+        l.sto_code ? `<code>${escapeHtml(l.sto_code)}</code>` : ''
+      }`,
+      `${escapeHtml(cleanSnippet)}`,
+      `<i>${escapeHtml(formatWibTime(l.created_at))}</i>`
+    );
+  }
+  return lines.join('\n');
+}
+
+const FAST_COMMANDS = new Set(['/start', '/id', '/chatid', '/help', '/bantuan']);
+
+function extractIncomingCommand(update) {
+  if (update?.callback_query?.data) {
+    const data = String(update.callback_query.data).trim();
+    if (data.startsWith('cmd:')) return `/${data.slice(4).toLowerCase()}`;
+  }
+  const msg = update?.message || update?.edited_message;
+  const text = (msg?.text || '').trim();
+  if (!text.startsWith('/')) return '';
+  return text.split(/\s+/)[0].split('@')[0].toLowerCase();
+}
+
+export function webhookUpdateNeedsDbHydration(update) {
+  const cmd = extractIncomingCommand(update);
+  if (!cmd) return false;
+  return !FAST_COMMANDS.has(cmd);
+}
+
+/** Build an HTML response string + inline keyboard for an incoming command or callback. */
+export function buildTelegramReply(message, { forceCmd = '' } = {}) {
+  const text = forceCmd || (message?.text || '').trim();
   const chat = message?.chat || {};
   const chatId = chat.id;
   const chatType = chat.type || 'private';
@@ -279,6 +489,7 @@ export function buildTelegramReply(message) {
     [message?.from?.first_name, message?.from?.last_name].filter(Boolean).join(' ') ||
     chat.title ||
     'Petugas';
+  const username = message?.from?.username || chat.username || '';
   const chatLabel = chat.title || senderName || 'Obrolan Pribadi';
 
   if (!text) return null;
@@ -292,97 +503,257 @@ export function buildTelegramReply(message) {
     ? text.split(/\s+/)[0].split('@')[0].toLowerCase()
     : '';
 
-  if (normalizedCmd === '/start' || normalizedCmd === '/help' || normalizedCmd === '/bantuan') {
-    return [
-      `Halo <b>${escapeHtml(senderName)}</b>! Bot <b>SIPAS (Sistem Patroli STO)</b> aktif dan siap digunakan.`,
-      '',
-      `<b>Chat ID ${chatType === 'private' ? 'Anda' : 'Grup Ini'}:</b> <code>${escapeHtml(chatId)}</code>`,
-      `<b>Nama Obrolan:</b> ${escapeHtml(chatLabel)} (<i>${escapeHtml(chatType)}</i>)`,
-      '',
-      '<i>Tip: Tap angka Chat ID di atas untuk menyalin, lalu tempel ke menu Bot Telegram &amp; Audit di website SIPAS (kolom Chat ID Tim OM atau Chat ID Korlap).</i>',
-      '',
-      '<b>Perintah Tersedia:</b>',
-      '/start — Sambutan &amp; cek Chat ID',
-      '/id — Cek Chat ID obrolan / grup saat ini',
-      '/status — Ringkasan live slot patroli &amp; antrian Tim OM',
-      '/sto — Daftar STO terdaftar &amp; pola shift',
-      '/bantuan — Tampilkan daftar perintah',
-    ].join('\n');
+  const currentSub = db.prepare('SELECT active FROM bot_subscribers WHERE chat_id = ?').get(String(chatId));
+  let isSubscribed = Boolean(currentSub?.active);
+  let subscriberChanged = false;
+
+  if (normalizedCmd === '/start' || normalizedCmd === '/daftar') {
+    upsertBotSubscriber({
+      chatId,
+      chatType,
+      displayName: chatLabel,
+      username,
+      role: 'ALL',
+      active: 1,
+    });
+    isSubscribed = true;
+    subscriberChanged = true;
+
+    return {
+      text: [
+        `Halo <b>${escapeHtml(senderName)}</b>! Bot <b>SIPAS (Sistem Patroli STO)</b> aktif dan siap digunakan.`,
+        '',
+        `• <b>Status Notifikasi:</b> <code>AKTIF ✅</code> (Otomatis menerima semua info patroli, reminder SLA, temuan OM &amp; darurat)`,
+        `• <b>Chat ID ${chatType === 'private' ? 'Anda' : 'Grup Ini'}:</b> <code>${escapeHtml(chatId)}</code>`,
+        `• <b>Nama Obrolan:</b> ${escapeHtml(chatLabel)} (<i>${escapeHtml(chatType)}</i>)`,
+        '',
+        'Pilih tombol di bawah untuk memantau data SIPAS secara langsung:',
+      ].join('\n'),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed: true }),
+      subscriberChanged,
+    };
+  }
+
+  if (normalizedCmd === '/stop') {
+    upsertBotSubscriber({
+      chatId,
+      chatType,
+      displayName: chatLabel,
+      username,
+      role: 'ALL',
+      active: 0,
+    });
+    isSubscribed = false;
+    subscriberChanged = true;
+    return {
+      text: [
+        `🔕 Notifikasi otomatis SIPAS untuk <b>${escapeHtml(chatLabel)}</b> (<code>${escapeHtml(
+          chatId
+        )}</code>) telah dinonaktifkan.`,
+        'Anda tetap bisa menggunakan /status, /sto, /temuan, dan /riwayat kapan saja, atau aktifkan kembali lewat tombol di bawah.',
+      ].join('\n'),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed: false }),
+      subscriberChanged,
+    };
+  }
+
+  if (normalizedCmd === '/help' || normalizedCmd === '/bantuan') {
+    return {
+      text: [
+        '<b>Panduan Perintah Bot SIPAS</b>',
+        '/start — Aktifkan notifikasi otomatis &amp; buka menu tombol',
+        '/status — Ringkasan live slot patroli &amp; antrian Tim OM',
+        '/sto — Daftar STO terdaftar &amp; pola shift',
+        '/temuan — Daftar temuan OM &amp; Lapor Darurat terbaru',
+        '/riwayat — Log aktivitas notifikasi Bot Telegram terbaru',
+        '/id — Cek Chat ID obrolan / grup saat ini',
+        '/daftar — Aktifkan ulang penerimaan notifikasi',
+        '/stop — Hentikan sementara notifikasi otomatis',
+      ].join('\n'),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed }),
+      subscriberChanged: false,
+    };
   }
 
   if (normalizedCmd === '/id' || normalizedCmd === '/chatid') {
-    return [
-      '<b>Info Chat ID SIPAS</b>',
-      `• Chat ID: <code>${escapeHtml(chatId)}</code>`,
-      `• Nama: ${escapeHtml(chatLabel)}`,
-      `• Tipe: <code>${escapeHtml(chatType)}</code>`,
-      '',
-      'Tempel Chat ID di atas ke menu <b>Bot Telegram &amp; Audit</b> di website SIPAS agar notifikasi otomatis terkirim ke sini.',
-    ].join('\n');
+    return {
+      text: [
+        '<b>Info Chat ID SIPAS</b>',
+        `• Chat ID: <code>${escapeHtml(chatId)}</code>`,
+        `• Nama: ${escapeHtml(chatLabel)}`,
+        `• Tipe: <code>${escapeHtml(chatType)}</code>`,
+        '',
+        'Tap angka Chat ID di atas untuk menyalin.',
+      ].join('\n'),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed }),
+      subscriberChanged: false,
+    };
   }
 
   if (normalizedCmd === '/status') {
-    return buildLiveStatusMessage();
+    return {
+      text: buildLiveStatusMessage(),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed }),
+      subscriberChanged: false,
+    };
   }
 
   if (normalizedCmd === '/sto') {
-    return buildStoListMessage();
+    return {
+      text: buildStoListMessage(),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed }),
+      subscriberChanged: false,
+    };
+  }
+
+  if (normalizedCmd === '/temuan') {
+    return {
+      text: buildFindingsListMessage(),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed }),
+      subscriberChanged: false,
+    };
+  }
+
+  if (normalizedCmd === '/riwayat') {
+    return {
+      text: buildRecentLogsMessage(),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed }),
+      subscriberChanged: false,
+    };
   }
 
   if (chatType === 'private') {
-    return [
-      `Perintah <code>${escapeHtml(text)}</code> belum dikenali.`,
-      'Gunakan salah satu perintah berikut:',
-      '/start • /id • /status • /sto • /bantuan',
-    ].join('\n');
+    return {
+      text: [
+        `Perintah <code>${escapeHtml(text)}</code> belum dikenali.`,
+        'Silakan pilih tombol menu di bawah atau ketik /bantuan.',
+      ].join('\n'),
+      replyMarkup: buildMainInlineKeyboard({ isSubscribed }),
+      subscriberChanged: false,
+    };
   }
 
   return null;
 }
 
-/** Handle a Telegram Webhook / Polling update object and reply via Telegram Bot API when configured. */
+/** Handle incoming Telegram Webhook / Polling updates (messages + inline callback buttons). */
 export async function handleTelegramUpdate(update, { dryRun = false } = {}) {
+  const cfg = getTelegramConfig();
+
+  if (update?.callback_query) {
+    const cq = update.callback_query;
+    const chat = cq.message?.chat;
+    const data = String(cq.data || '').trim();
+    if (!chat?.id || !data.startsWith('cmd:')) {
+      return { handled: false, reason: 'Callback query tidak dikenal' };
+    }
+    const fakeMsg = {
+      chat,
+      from: cq.from,
+      text: `/${data.slice(4)}`,
+    };
+    const reply = buildTelegramReply(fakeMsg);
+    if (!reply) return { handled: false, reason: 'Perintah callback kosong' };
+    if (dryRun) {
+      return {
+        handled: true,
+        chatId: chat.id,
+        replyText: reply.text,
+        replyMarkup: reply.replyMarkup,
+        subscriberChanged: reply.subscriberChanged,
+        delivered: false,
+      };
+    }
+    if (!cfg.botToken) {
+      return {
+        handled: true,
+        chatId: chat.id,
+        replyText: reply.text,
+        subscriberChanged: reply.subscriberChanged,
+        delivered: false,
+        reason: 'Bot Token belum diisi',
+      };
+    }
+    const [, sendRes] = await Promise.all([
+      callTelegramApi(cfg.botToken, 'answerCallbackQuery', { callback_query_id: cq.id }),
+      sendTelegramText({
+        botToken: cfg.botToken,
+        chatId: chat.id,
+        text: reply.text,
+        parseMode: 'HTML',
+        replyMarkup: reply.replyMarkup,
+      }),
+    ]);
+    return {
+      handled: true,
+      chatId: chat.id,
+      replyText: reply.text,
+      subscriberChanged: reply.subscriberChanged,
+      delivered: sendRes.ok,
+      telegramResponse: sendRes.description,
+    };
+  }
+
   const message = update?.message || update?.edited_message;
   if (!message?.chat?.id) {
     return { handled: false, reason: 'Bukan pembaruan pesan chat' };
   }
 
-  const replyText = buildTelegramReply(message);
-  if (!replyText) {
+  const reply = buildTelegramReply(message);
+  if (!reply) {
     return { handled: false, reason: 'Bukan perintah bot yang relevan' };
   }
 
   const chatId = message.chat.id;
   if (dryRun) {
-    return { handled: true, chatId, replyText, delivered: false };
+    return {
+      handled: true,
+      chatId,
+      replyText: reply.text,
+      replyMarkup: reply.replyMarkup,
+      subscriberChanged: reply.subscriberChanged,
+      delivered: false,
+    };
   }
 
-  const cfg = getTelegramConfig();
   if (!cfg.botToken) {
-    return { handled: true, chatId, replyText, delivered: false, reason: 'Bot Token belum diisi' };
+    return {
+      handled: true,
+      chatId,
+      replyText: reply.text,
+      subscriberChanged: reply.subscriberChanged,
+      delivered: false,
+      reason: 'Bot Token belum diisi',
+    };
   }
 
   const sendRes = await sendTelegramText({
     botToken: cfg.botToken,
     chatId,
-    text: replyText,
+    text: reply.text,
     parseMode: 'HTML',
+    replyMarkup: reply.replyMarkup,
   });
 
   return {
     handled: true,
     chatId,
-    replyText,
+    replyText: reply.text,
+    subscriberChanged: reply.subscriberChanged,
     delivered: sendRes.ok,
     telegramResponse: sendRes.description,
   };
 }
 
 export const SIPAS_BOT_COMMANDS = [
-  { command: 'start', description: 'Info koneksi SIPAS & cek Chat ID' },
-  { command: 'id', description: 'Cek Chat ID obrolan / grup saat ini' },
+  { command: 'start', description: 'Aktifkan notifikasi & buka menu tombol' },
   { command: 'status', description: 'Ringkasan live patroli & temuan OM' },
   { command: 'sto', description: 'Daftar STO & pola shift' },
+  { command: 'temuan', description: 'Cek temuan OM & Lapor Darurat terbaru' },
+  { command: 'riwayat', description: 'Riwayat notifikasi Bot Telegram terbaru' },
+  { command: 'id', description: 'Cek Chat ID obrolan / grup saat ini' },
+  { command: 'daftar', description: 'Aktifkan penerimaan notifikasi' },
+  { command: 'stop', description: 'Matikan sementara notifikasi otomatis' },
   { command: 'bantuan', description: 'Panduan perintah bot SIPAS' },
 ];
 
@@ -417,7 +788,8 @@ export async function setupTelegramBot({ origin = '' } = {}) {
     const secret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
     webhookResult = await callTelegramApi(cfg.botToken, 'setWebhook', {
       url: webhookUrl,
-      allowed_updates: ['message', 'edited_message'],
+      max_connections: 40,
+      allowed_updates: ['message', 'edited_message', 'callback_query'],
       ...(secret ? { secret_token: secret } : {}),
     });
     if (!webhookResult.ok) {
@@ -468,44 +840,109 @@ export async function sendTelegramTestMessage({ target = 'BOTH' } = {}) {
     throw new Error('Bot Token Telegram belum diisi.');
   }
 
-  const targets = [];
-  if (target === 'TIM_OM' || target === 'BOTH') {
-    targets.push({ role: 'TIM_OM', chatId: cfg.omChatId });
-  }
-  if (target === 'KORLAP' || target === 'BOTH') {
-    targets.push({ role: 'KORLAP', chatId: cfg.korlapChatId });
-  }
-
-  const configuredTargets = targets.filter((t) => Boolean(t.chatId));
-  if (configuredTargets.length === 0) {
+  const omTargets = getTargetChatIdsForRole('TIM_OM');
+  const korlapTargets = getTargetChatIdsForRole('KORLAP');
+  if (omTargets.length === 0 && korlapTargets.length === 0) {
     throw new Error(
-      'Chat ID Tim OM / Chat ID Korlap masih kosong. Chat /id ke bot Telegram Anda untuk mendapatkan Chat ID.'
+      'Belum ada Chat ID maupun subscriber aktif. Chat /start atau /id ke @' +
+        (cfg.botUsername?.replace(/^@/, '') || 'bot') +
+        ' terlebih dahulu.'
     );
   }
 
   const results = [];
-  for (const item of configuredTargets) {
-    const msgText =
-      `✅ *TES KONEKSI BOT SIPAS*\n` +
-      `Target: ${item.role}\n` +
-      `Waktu: ${formatWibTime()}\n` +
-      `Status: Bot siap mengirim notifikasi anomali patroli, lapor darurat, dan info SLA.`;
+  let sentSoFar = [];
+  if ((target === 'TIM_OM' || target === 'BOTH') && omTargets.length > 0) {
     const res = await dispatchTelegramNotification({
-      recipientRole: item.role,
+      recipientRole: 'TIM_OM',
       eventType: 'UPDATE_OM',
-      messageText: msgText,
+      messageText:
+        `✅ *TES KONEKSI BOT SIPAS (TIM OM)*\n` +
+        `Waktu: ${formatWibTime()}\n` +
+        `Status: Bot siap mengirim notifikasi anomali patroli, lapor darurat, dan reminder temuan.`,
     });
+    sentSoFar = res.deliveredChatIds || [];
     results.push({
-      role: item.role,
-      chatId: item.chatId,
+      role: 'TIM_OM',
       status: res.deliveryStatus,
       detail: res.telegramResponse,
     });
   }
 
+  if (target === 'KORLAP' || target === 'BOTH') {
+    const remainingKorlap = getTargetChatIdsForRole('KORLAP', sentSoFar);
+    if (remainingKorlap.length > 0) {
+      const res = await dispatchTelegramNotification({
+        recipientRole: 'KORLAP',
+        eventType: 'UPDATE_OM',
+        excludeChatIds: sentSoFar,
+        messageText:
+          `✅ *TES KONEKSI BOT SIPAS (KORLAP)*\n` +
+          `Waktu: ${formatWibTime()}\n` +
+          `Status: Bot siap mengirim reminder SLA, slot terlewat, dan temuan eskalasi.`,
+      });
+      results.push({
+        role: 'KORLAP',
+        status: res.deliveryStatus,
+        detail: res.telegramResponse,
+      });
+    }
+  }
+
   return {
-    ok: results.every((r) => r.status === 'SENT'),
+    ok: results.length > 0 && results.every((r) => r.status === 'SENT'),
     results,
+  };
+}
+
+export async function broadcastLiveSummaryToTelegram() {
+  const cfg = getTelegramConfig();
+  if (!cfg.botToken) {
+    throw new Error('Bot Token Telegram belum diisi.');
+  }
+  const stoCount = db.prepare('SELECT COUNT(*) AS c FROM stos').get().c;
+  const openSlots = db.prepare("SELECT COUNT(*) AS c FROM patrol_slots WHERE status = 'OPEN'").get().c;
+  const greenSlots = db.prepare("SELECT COUNT(*) AS c FROM patrol_slots WHERE status = 'HIJAU'").get().c;
+  const missedSlots = db.prepare("SELECT COUNT(*) AS c FROM patrol_slots WHERE status = 'TERLEWAT'").get().c;
+  const openFindings = db
+    .prepare(
+      `SELECT f.code, f.title, f.status, s.code AS sto_code
+       FROM findings f JOIN stos s ON s.id = f.sto_id
+       WHERE f.status != 'DITUTUP'
+       ORDER BY f.reported_at DESC LIMIT 5`
+    )
+    .all();
+
+  const summaryMsg =
+    `📊 *RINGKASAN LIVE OPERASIONAL SIPAS*\n` +
+    `Waktu: ${formatWibTime()}\n` +
+    `• Total STO: ${stoCount}\n` +
+    `• Slot Aktif (SLA 1j): ${openSlots} | Hijau: ${greenSlots} | Terlewat: ${missedSlots}\n` +
+    `• Antrian Temuan OM Terbuka: ${openFindings.length}` +
+    (openFindings.length > 0
+      ? `\n\n*Temuan Terbuka:*\n` +
+        openFindings.map((f) => `- ${f.code} [${f.sto_code}] (${f.status}): ${f.title}`).join('\n')
+      : `\n\nSemua temuan OM bersih.`);
+
+  const omRes = await dispatchTelegramNotification({
+    recipientRole: 'TIM_OM',
+    eventType: 'UPDATE_OM',
+    messageText: summaryMsg,
+  });
+  const remainingKorlap = getTargetChatIdsForRole('KORLAP', omRes.deliveredChatIds || []);
+  let korlapRes = null;
+  if (remainingKorlap.length > 0) {
+    korlapRes = await dispatchTelegramNotification({
+      recipientRole: 'KORLAP',
+      eventType: 'UPDATE_OM',
+      excludeChatIds: omRes.deliveredChatIds || [],
+      messageText: summaryMsg,
+    });
+  }
+
+  return {
+    ok: omRes.deliveryStatus === 'SENT' || korlapRes?.deliveryStatus === 'SENT',
+    results: [omRes, korlapRes].filter(Boolean),
   };
 }
 
@@ -530,10 +967,7 @@ export async function pollTelegramUpdatesOnce() {
       cfg.botToken,
       `getUpdates?offset=${pollOffset}&timeout=0&limit=20`
     );
-    if (!res.ok) {
-      // 409 means an HTTPS webhook (e.g., Vercel) is already active — do not override it automatically.
-      return;
-    }
+    if (!res.ok) return;
 
     const updates = Array.isArray(res.result) ? res.result : [];
     for (const upd of updates) {

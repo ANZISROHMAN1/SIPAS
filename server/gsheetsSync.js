@@ -128,6 +128,16 @@ export const SHEET_HEADERS = {
     'distance_to_sto_m',
     'created_at',
   ],
+  Bot_Subscribers: [
+    'chat_id',
+    'chat_type',
+    'display_name',
+    'username',
+    'role',
+    'active',
+    'subscribed_at',
+    'last_seen_at',
+  ],
 };
 
 function getSettings() {
@@ -238,6 +248,7 @@ function buildSnapshotTables() {
        FROM security_logs sl LEFT JOIN stos s ON s.id = sl.sto_id ORDER BY sl.id ASC`
     )
     .all();
+  const subscribers = db.prepare('SELECT * FROM bot_subscribers ORDER BY id ASC').all();
 
   const val = (v) => (v === null || v === undefined ? '' : String(v));
   const safeCellPhoto = (p) => {
@@ -384,6 +395,19 @@ function buildSnapshotTables() {
         val(r.created_at),
       ]),
     ],
+    Bot_Subscribers: [
+      SHEET_HEADERS.Bot_Subscribers,
+      ...subscribers.map((r) => [
+        val(r.chat_id),
+        val(r.chat_type),
+        val(r.display_name),
+        val(r.username),
+        val(r.role),
+        r.active ? 'YA' : 'TIDAK',
+        val(r.subscribed_at),
+        val(r.last_seen_at),
+      ]),
+    ],
   };
 }
 
@@ -493,19 +517,20 @@ export async function flushOrQueueSheetSync() {
 
 let hydrationDone = false;
 let hydrationPromise = null;
-export async function ensureHydratedFromGoogleSheet() {
+let lastHydratedAtMs = 0;
+
+export async function ensureHydratedFromGoogleSheet({ refreshIfStale = false, maxAgeMs = 15000 } = {}) {
   if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') return;
   if (!IS_VERCEL && process.env.SIPAS_HYDRATE_ON_START !== '1') return;
-  if (hydrationDone) return;
   const stoCount = db.prepare('SELECT COUNT(*) AS c FROM stos').get().c;
-  if (stoCount > 0) {
-    hydrationDone = true;
-    return;
-  }
+  const isStale = refreshIfStale && Date.now() - lastHydratedAtMs >= maxAgeMs;
+  if (hydrationDone && stoCount > 0 && !isStale) return;
+
   if (!hydrationPromise) {
     hydrationPromise = (async () => {
       try {
         await pullMasterFromGoogleSheet();
+        lastHydratedAtMs = Date.now();
       } catch (err) {
         console.warn('Cold-start Google Sheet hydration note:', err.message);
       } finally {
@@ -608,6 +633,7 @@ export async function pullMasterFromGoogleSheet() {
   let findingRows = [];
   let telegramLogRows = [];
   let securityLogRows = [];
+  let subscriberRows = [];
   let sourceMode = 'PUBLIC_CSV';
 
   if (webhookUrl) {
@@ -629,6 +655,7 @@ export async function pullMasterFromGoogleSheet() {
           findingRows = allJson.findingRows || [];
           telegramLogRows = allJson.telegramLogRows || [];
           securityLogRows = allJson.securityLogRows || [];
+          subscriberRows = allJson.subscriberRows || [];
           sourceMode = 'APPS_SCRIPT_FULL';
           pulledAll = true;
         }
@@ -649,28 +676,31 @@ export async function pullMasterFromGoogleSheet() {
       ptRows = data.pointRows || [];
       sourceMode = 'APPS_SCRIPT';
 
-      const [sRows, dRows, fRows, tRows, secRows] = await Promise.all([
+      const [sRows, dRows, fRows, tRows, secRows, subRows] = await Promise.all([
         tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Temuan_OM'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
+        tryFetchSecondarySheetRows(spreadsheetId, 'Bot_Subscribers'),
       ]);
       slotRows = sRows;
       detailRows = dRows;
       findingRows = fRows;
       telegramLogRows = tRows;
       securityLogRows = secRows;
+      subscriberRows = subRows;
     }
   } else {
     stoRows = await fetchSheetCsvRows(spreadsheetId, 'Master_STO');
-    const [pRows, sRows, dRows, fRows, tRows, secRows] = await Promise.all([
+    const [pRows, sRows, dRows, fRows, tRows, secRows, subRows] = await Promise.all([
       tryFetchSecondarySheetRows(spreadsheetId, 'Titik_Referensi'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Temuan_OM'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
+      tryFetchSecondarySheetRows(spreadsheetId, 'Bot_Subscribers'),
     ]);
     ptRows = pRows;
     slotRows = sRows;
@@ -678,6 +708,37 @@ export async function pullMasterFromGoogleSheet() {
     findingRows = fRows;
     telegramLogRows = tRows;
     securityLogRows = secRows;
+    subscriberRows = subRows;
+  }
+
+  let importedSubscribers = 0;
+  if (subscriberRows.length >= 2) {
+    const subH = subscriberRows[0].map((h) => String(h).trim().toLowerCase());
+    const subIdx = (n) => subH.indexOf(n);
+    const fallbackNow = new Date().toISOString();
+    for (const row of subscriberRows.slice(1)) {
+      const chatId = String(row[subIdx('chat_id')] || '').trim();
+      if (!chatId) continue;
+      const chatType = String(row[subIdx('chat_type')] || 'private').trim() || 'private';
+      const displayName = String(row[subIdx('display_name')] || '').trim();
+      const username = String(row[subIdx('username')] || '').trim();
+      const role = String(row[subIdx('role')] || 'ALL').trim().toUpperCase() || 'ALL';
+      const active = parseBoolCell(row[subIdx('active')]) ? 1 : 0;
+      const subscribedAt = toIsoStringOrEmpty(row[subIdx('subscribed_at')]) || fallbackNow;
+      const lastSeenAt = toIsoStringOrEmpty(row[subIdx('last_seen_at')]) || fallbackNow;
+
+      db.prepare(
+        `INSERT INTO bot_subscribers (chat_id, chat_type, display_name, username, role, active, subscribed_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(chat_id) DO UPDATE SET
+           chat_type = excluded.chat_type,
+           display_name = COALESCE(NULLIF(excluded.display_name, ''), bot_subscribers.display_name),
+           username = COALESCE(NULLIF(excluded.username, ''), bot_subscribers.username),
+           role = excluded.role,
+           last_seen_at = MAX(bot_subscribers.last_seen_at, excluded.last_seen_at)`
+      ).run(chatId, chatType, displayName, username, role, active, subscribedAt, lastSeenAt);
+      importedSubscribers++;
+    }
   }
 
   if (stoRows.length < 2) {
@@ -1132,6 +1193,7 @@ export async function pullMasterFromGoogleSheet() {
     importedSlots,
     importedFindings,
     importedTelegramLogs,
+    importedSubscribers,
     spreadsheetId,
   };
 }

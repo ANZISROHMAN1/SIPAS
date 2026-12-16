@@ -40,6 +40,92 @@ function formatWibAppsScript_(dateObj) {
   return Utilities.formatDate(dateObj || new Date(), 'Asia/Jakarta', 'dd MMM yyyy, HH:mm:ss') + ' WIB';
 }
 
+function parseChatIdList_(raw) {
+  const parts = String(raw || '').split(/[\s,;]+/);
+  const seen = {};
+  const list = [];
+  for (let i = 0; i < parts.length; i++) {
+    const t = parts[i].trim();
+    if (!t || seen[t]) continue;
+    seen[t] = true;
+    list.push(t);
+  }
+  return list;
+}
+
+function getTargetChatIds_(ss, explicitRaw, role) {
+  const seen = {};
+  const result = [];
+  const explicitList = parseChatIdList_(explicitRaw);
+  for (let i = 0; i < explicitList.length; i++) {
+    if (!seen[explicitList[i]]) {
+      seen[explicitList[i]] = true;
+      result.push(explicitList[i]);
+    }
+  }
+
+  const subSheet = ss.getSheetByName('Bot_Subscribers');
+  if (subSheet && subSheet.getLastRow() >= 2) {
+    const rows = subSheet.getDataRange().getValues();
+    const h = rows[0].map(function (c) { return String(c).trim().toLowerCase(); });
+    const cId = h.indexOf('chat_id');
+    const cRole = h.indexOf('role');
+    const cActive = h.indexOf('active');
+    if (cId !== -1 && cActive !== -1) {
+      for (let r = 1; r < rows.length; r++) {
+        const cid = String(rows[r][cId] || '').trim();
+        const act = String(rows[r][cActive] || '').trim().toUpperCase();
+        const rRole = cRole !== -1 ? String(rows[r][cRole] || 'ALL').trim().toUpperCase() : 'ALL';
+        const isActive = act === 'YA' || act === '1' || act === 'TRUE';
+        if (!cid || !isActive) continue;
+        if (rRole !== 'ALL' && rRole !== role) continue;
+        if (!seen[cid]) {
+          seen[cid] = true;
+          result.push(cid);
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function broadcastTelegramApi_(ss, botToken, explicitRaw, role, text, excludeMap) {
+  const targets = getTargetChatIds_(ss, explicitRaw, role);
+  const filtered = [];
+  for (let i = 0; i < targets.length; i++) {
+    if (!excludeMap || !excludeMap[targets[i]]) {
+      filtered.push(targets[i]);
+    }
+  }
+  if (!botToken || filtered.length === 0) {
+    return {
+      mode: 'SIMULATED',
+      status: 'SENT',
+      detail: botToken ? 'Disimpan lokal (belum ada target Chat ID/Subscriber)' : 'Disimpan di Log_Telegram Sheet (Token belum diatur)',
+      sentIds: [],
+    };
+  }
+  let okCount = 0;
+  const errors = [];
+  const sentIds = [];
+  for (let i = 0; i < filtered.length; i++) {
+    const res = sendTelegramApi_(botToken, filtered[i], text);
+    if (res.status === 'SENT') {
+      okCount++;
+      sentIds.push(filtered[i]);
+      if (excludeMap) excludeMap[filtered[i]] = true;
+    } else {
+      errors.push(filtered[i] + ': ' + res.detail);
+    }
+  }
+  return {
+    mode: 'TELEGRAM_API',
+    status: okCount > 0 ? (errors.length > 0 ? 'PARTIAL' : 'SENT') : 'FAILED',
+    detail: okCount + '/' + filtered.length + ' target terkirim (Apps Script 24/7)' + (errors.length ? ' [' + errors.join('; ') + ']' : ''),
+    sentIds: sentIds,
+  };
+}
+
 function sendTelegramApi_(botToken, chatId, text) {
   if (!botToken || !chatId) {
     return {
@@ -198,7 +284,8 @@ function processRemindersInsideLock_(ss) {
           'Detail: ' + desc + '\n' +
           'Mohon segera tindak lanjut & tutup temuan di SIPAS.';
 
-        const omSend = sendTelegramApi_(botToken, omChatId, messageText);
+        const sentMap = {};
+        const omSend = broadcastTelegramApi_(ss, botToken, omChatId, 'TIM_OM', messageText, sentMap);
         appendLogTelegramRow_(ss, {
           recipientRole: 'TIM_OM',
           eventType: 'REMINDER_TEMUAN',
@@ -212,8 +299,9 @@ function processRemindersInsideLock_(ss) {
           createdAt: nowIso,
         });
 
-        if (!korlapChatId || korlapChatId !== omChatId) {
-          const korlapSend = sendTelegramApi_(botToken, korlapChatId, messageText);
+        const korlapTargets = getTargetChatIds_(ss, korlapChatId, 'KORLAP').filter(function (id) { return !sentMap[id]; });
+        if (korlapTargets.length > 0 || !botToken) {
+          const korlapSend = broadcastTelegramApi_(ss, botToken, korlapChatId, 'KORLAP', messageText, sentMap);
           appendLogTelegramRow_(ss, {
             recipientRole: 'KORLAP',
             eventType: 'REMINDER_TEMUAN',
@@ -283,7 +371,7 @@ function processRemindersInsideLock_(ss) {
             'Batas SLA: ' + formatWibAppsScript_(new Date(deadlineMs)) + '\n' +
             'Status: Tidak submit dalam 1 jam (Reminder terkirim: ' + remCount + '/2).';
 
-          const sendRes = sendTelegramApi_(botToken, korlapChatId || omChatId, msg);
+          const sendRes = broadcastTelegramApi_(ss, botToken, korlapChatId || omChatId, 'KORLAP', msg, null);
           appendLogTelegramRow_(ss, {
             recipientRole: 'KORLAP',
             eventType: 'SLOT_TERLEWAT',
@@ -306,7 +394,7 @@ function processRemindersInsideLock_(ss) {
             'Slot: ' + slotLabel + '\n' +
             'Petugas: ' + officer + '\n' +
             'Sisa waktu SLA: ±' + remaining + ' menit sebelum slot ditandai TERLEWAT.';
-          const sendRes = sendTelegramApi_(botToken, korlapChatId || omChatId, msg);
+          const sendRes = broadcastTelegramApi_(ss, botToken, korlapChatId || omChatId, 'KORLAP', msg, null);
           appendLogTelegramRow_(ss, {
             recipientRole: 'KORLAP',
             eventType: 'REMINDER_SLA',
@@ -329,7 +417,7 @@ function processRemindersInsideLock_(ss) {
             'Slot: ' + slotLabel + '\n' +
             'Petugas: ' + officer + '\n' +
             'Sisa waktu SLA: ±' + remaining + ' menit.';
-          const sendRes = sendTelegramApi_(botToken, korlapChatId || omChatId, msg);
+          const sendRes = broadcastTelegramApi_(ss, botToken, korlapChatId || omChatId, 'KORLAP', msg, null);
           appendLogTelegramRow_(ss, {
             recipientRole: 'KORLAP',
             eventType: 'REMINDER_SLA',
@@ -410,6 +498,7 @@ function doGet(e) {
       findingRows: readSheetValues_(ss, 'Temuan_OM'),
       telegramLogRows: readSheetValues_(ss, 'Log_Telegram'),
       securityLogRows: readSheetValues_(ss, 'Log_Keamanan'),
+      subscriberRows: readSheetValues_(ss, 'Bot_Subscribers'),
       timestamp: new Date().toISOString(),
     });
   }
