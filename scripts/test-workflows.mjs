@@ -60,6 +60,9 @@ try {
   assert.equal(scriptRes.status, 200);
   assert.ok(scriptRes.data.code.includes('function doPost(e)'));
   assert.ok(scriptRes.data.code.includes('function doGet(e)'));
+  assert.ok(scriptRes.data.code.includes('pullAll'));
+  assert.ok(scriptRes.data.code.includes('jalankanReminderOtomatis'));
+  assert.ok(scriptRes.data.code.includes('saveTelegramConfig'));
 
   console.log('2. Clean Slate Check (0 data) + Create STO & Open Initial Slots...');
   const emptyDash = await api('/api/dashboard');

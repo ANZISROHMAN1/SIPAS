@@ -22,6 +22,7 @@ import {
   extractSpreadsheetId,
   testAppsScriptWebhook,
   getAppsScriptSource,
+  syncTelegramConfigToAppsScript,
 } from './gsheetsSync.js';
 
 ensureDirectories();
@@ -1128,10 +1129,21 @@ app.post('/api/telegram/setup', async (req, res) => {
   try {
     saveSettingsEntries(req.body || {});
     const setup = await setupTelegramBot({ origin: getRequestOrigin(req) });
+    const cfg = getTelegramConfig();
+    const sheetSync =
+      process.env.SIPAS_DISABLE_GSHEET_SYNC === '1'
+        ? { ok: false, skipped: true }
+        : await syncTelegramConfigToAppsScript({
+            botToken: cfg.botToken,
+            omChatId: cfg.omChatId,
+            korlapChatId: cfg.korlapChatId,
+            findingReminderMinutes: getSettingNumber('finding_reminder_minutes', 30),
+          });
     const diagnostics = await getTelegramDiagnostics();
     res.json({
       ok: true,
       setup,
+      sheetSync,
       diagnostics,
       ...buildSanitizedSettingsResponse(),
     });
@@ -1152,8 +1164,11 @@ app.post('/api/telegram/test', async (req, res) => {
   }
 });
 
-app.put('/api/settings', (req, res) => {
+app.put('/api/settings', async (req, res) => {
   saveSettingsEntries(req.body || {});
+  if (req.body?.clear_telegram_token === true && process.env.SIPAS_DISABLE_GSHEET_SYNC !== '1') {
+    await syncTelegramConfigToAppsScript({ clearToken: true }).catch(() => {});
+  }
   res.json(buildSanitizedSettingsResponse());
 });
 

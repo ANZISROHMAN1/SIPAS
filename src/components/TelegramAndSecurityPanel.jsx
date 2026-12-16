@@ -72,9 +72,16 @@ export default function TelegramAndSecurityPanel({
             data.setup?.mode === 'WEBHOOK_HTTPS'
               ? `Webhook aktif (${data.setup.webhookUrl})`
               : 'Mode Polling Lokal aktif (perintah /start & /id siap)';
+          const sheetLabel = data.sheetSync?.ok
+            ? data.sheetSync.triggerActive
+              ? ' • Google Sheet Reminder 24/7 aktif.'
+              : ' • Config tersinkron ke Google Sheet.'
+            : data.sheetSync?.skipped
+              ? ''
+              : ' • (Catatan: perbarui kode Apps Script terbaru dari Master STO jika ingin reminder otomatis langsung dari Google Sheet).';
           setFeedback({
             ok: true,
-            text: `Bot ${data.setup?.botUsername || 'SIPAS'} tersimpan & aktif. ${modeLabel}.`,
+            text: `Bot ${data.setup?.botUsername || 'SIPAS'} tersimpan & aktif. ${modeLabel}.${sheetLabel}`,
           });
         }
       } else {

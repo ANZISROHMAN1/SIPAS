@@ -99,6 +99,8 @@ export const SHEET_HEADERS = {
     'closed_by',
     'closed_at',
     'resolution_notes',
+    'reminder_count',
+    'last_reminder_at',
   ],
   Log_Telegram: [
     'id',
@@ -346,6 +348,8 @@ function buildSnapshotTables() {
         val(r.closed_by),
         val(r.closed_at),
         val(r.resolution_notes),
+        val(r.reminder_count ?? 0),
+        val(r.last_reminder_at),
       ]),
     ],
     Log_Telegram: [
@@ -517,11 +521,15 @@ async function fetchSheetCsvRows(spreadsheetId, sheetName) {
   const url = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(
     sheetName
   )}`;
-  const res = await fetch(url);
-  if (res.ok) {
-    const text = await res.text();
-    const parsed = parseCsv(text);
-    if (parsed.length > 0) return parsed;
+  try {
+    const res = await fetch(url);
+    if (res.ok) {
+      const text = await res.text();
+      const parsed = parseCsv(text);
+      if (parsed.length > 0) return parsed;
+    }
+  } catch {
+    // Fallback to gsheets CLI when available
   }
   const { stdout } = await execFileAsync(
     'gsheets',
@@ -531,6 +539,63 @@ async function fetchSheetCsvRows(spreadsheetId, sheetName) {
   return JSON.parse(stdout || '[]');
 }
 
+/** Safely sync Telegram Bot credentials & reminder interval to Google Apps Script ScriptProperties (write-only). */
+export async function syncTelegramConfigToAppsScript({
+  botToken = '',
+  omChatId = '',
+  korlapChatId = '',
+  findingReminderMinutes = 30,
+  clearToken = false,
+} = {}) {
+  const settings = getSettings();
+  const webhookUrl = (settings.gsheet_webhook_url || '').trim();
+  if (!webhookUrl) return { ok: false, skipped: true, reason: 'Webhook Google Apps Script belum diatur' };
+
+  const spreadsheetId = extractSpreadsheetId(settings.gsheet_spreadsheet_id);
+  try {
+    const res = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      redirect: 'follow',
+      body: JSON.stringify({
+        action: 'saveTelegramConfig',
+        spreadsheetId,
+        botToken,
+        omChatId,
+        korlapChatId,
+        findingReminderMinutes,
+        clearToken,
+      }),
+    });
+    const text = await res.text();
+    const json = parseJsonOrExplainAppsScriptError(text);
+    return json;
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+function toIsoStringOrEmpty(raw) {
+  if (!raw) return '';
+  const s = String(raw).trim();
+  if (!s) return '';
+  const ms = new Date(s).getTime();
+  return Number.isNaN(ms) ? s : new Date(ms).toISOString();
+}
+
+function parseBoolCell(raw) {
+  const up = String(raw || '').trim().toUpperCase();
+  return up === 'YA' || up === '1' || up === 'TRUE';
+}
+
+async function tryFetchSecondarySheetRows(spreadsheetId, sheetName) {
+  try {
+    return await fetchSheetCsvRows(spreadsheetId, sheetName);
+  } catch {
+    return [];
+  }
+}
+
 export async function pullMasterFromGoogleSheet() {
   const settings = getSettings();
   const spreadsheetId = extractSpreadsheetId(settings.gsheet_spreadsheet_id);
@@ -538,27 +603,81 @@ export async function pullMasterFromGoogleSheet() {
 
   let stoRows = [];
   let ptRows = [];
+  let slotRows = [];
+  let detailRows = [];
+  let findingRows = [];
+  let telegramLogRows = [];
+  let securityLogRows = [];
   let sourceMode = 'PUBLIC_CSV';
 
   if (webhookUrl) {
     const sep = webhookUrl.includes('?') ? '&' : '?';
-    const res = await fetch(
-      `${webhookUrl}${sep}action=pullMaster&spreadsheetId=${encodeURIComponent(spreadsheetId)}`,
-      { method: 'GET', redirect: 'follow' }
-    );
-    const text = await res.text();
-    if (!res.ok) throw new Error(`Apps Script HTTP ${res.status}`);
-    const data = parseJsonOrExplainAppsScriptError(text);
-    stoRows = data.masterRows || [];
-    ptRows = data.pointRows || [];
-    sourceMode = 'APPS_SCRIPT';
+    let pulledAll = false;
+    try {
+      const allRes = await fetch(
+        `${webhookUrl}${sep}action=pullAll&spreadsheetId=${encodeURIComponent(spreadsheetId)}`,
+        { method: 'GET', redirect: 'follow' }
+      );
+      if (allRes.ok) {
+        const allText = await allRes.text();
+        const allJson = parseJsonOrExplainAppsScriptError(allText);
+        if (allJson?.ok && Array.isArray(allJson.masterRows)) {
+          stoRows = allJson.masterRows || [];
+          ptRows = allJson.pointRows || [];
+          slotRows = allJson.slotRows || [];
+          detailRows = allJson.detailRows || [];
+          findingRows = allJson.findingRows || [];
+          telegramLogRows = allJson.telegramLogRows || [];
+          securityLogRows = allJson.securityLogRows || [];
+          sourceMode = 'APPS_SCRIPT_FULL';
+          pulledAll = true;
+        }
+      }
+    } catch {
+      // Fallback below to legacy pullMaster + CSV
+    }
+
+    if (!pulledAll) {
+      const res = await fetch(
+        `${webhookUrl}${sep}action=pullMaster&spreadsheetId=${encodeURIComponent(spreadsheetId)}`,
+        { method: 'GET', redirect: 'follow' }
+      );
+      const text = await res.text();
+      if (!res.ok) throw new Error(`Apps Script HTTP ${res.status}`);
+      const data = parseJsonOrExplainAppsScriptError(text);
+      stoRows = data.masterRows || [];
+      ptRows = data.pointRows || [];
+      sourceMode = 'APPS_SCRIPT';
+
+      const [sRows, dRows, fRows, tRows, secRows] = await Promise.all([
+        tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
+        tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
+        tryFetchSecondarySheetRows(spreadsheetId, 'Temuan_OM'),
+        tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
+        tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
+      ]);
+      slotRows = sRows;
+      detailRows = dRows;
+      findingRows = fRows;
+      telegramLogRows = tRows;
+      securityLogRows = secRows;
+    }
   } else {
     stoRows = await fetchSheetCsvRows(spreadsheetId, 'Master_STO');
-    try {
-      ptRows = await fetchSheetCsvRows(spreadsheetId, 'Titik_Referensi');
-    } catch {
-      ptRows = [];
-    }
+    const [pRows, sRows, dRows, fRows, tRows, secRows] = await Promise.all([
+      tryFetchSecondarySheetRows(spreadsheetId, 'Titik_Referensi'),
+      tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
+      tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
+      tryFetchSecondarySheetRows(spreadsheetId, 'Temuan_OM'),
+      tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
+      tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
+    ]);
+    ptRows = pRows;
+    slotRows = sRows;
+    detailRows = dRows;
+    findingRows = fRows;
+    telegramLogRows = tRows;
+    securityLogRows = secRows;
   }
 
   if (stoRows.length < 2) {
@@ -567,6 +686,9 @@ export async function pullMasterFromGoogleSheet() {
       mode: sourceMode,
       importedStos: 0,
       importedPoints: 0,
+      importedSlots: 0,
+      importedFindings: 0,
+      importedTelegramLogs: 0,
       message: 'Sheet Master_STO masih kosong (hanya header).',
     };
   }
@@ -575,6 +697,8 @@ export async function pullMasterFromGoogleSheet() {
   const idx = (name) => headers.indexOf(name);
 
   let importedStos = 0;
+  const stoIdMap = new Map();
+  const stoByCode = new Map();
   const nowIso = new Date().toISOString();
 
   for (const row of stoRows.slice(1)) {
@@ -584,8 +708,7 @@ export async function pullMasterFromGoogleSheet() {
 
     const region = String(row[idx('region')] || 'Witel Regional').trim();
     const opMode = String(row[idx('operation_mode')] || '24/7').trim() === '12/5' ? '12/5' : '24/7';
-    const monthlyRaw = String(row[idx('has_monthly_tank')] || '').trim().toUpperCase();
-    const hasMonthly = monthlyRaw === 'YA' || monthlyRaw === '1' || monthlyRaw === 'TRUE' ? 1 : 0;
+    const hasMonthly = parseBoolCell(row[idx('has_monthly_tank')]) ? 1 : 0;
     const lat = Number(row[idx('lat')]) || -6.2;
     const lng = Number(row[idx('lng')]) || 106.8166;
     const radius = Number(row[idx('geofence_radius_m')]) || 350;
@@ -609,10 +732,14 @@ export async function pullMasterFromGoogleSheet() {
       stoId = Number(info.lastInsertRowid);
     }
     ensureDefaultPointsForSto(stoId);
+    stoByCode.set(code, stoId);
+    const rawSheetStoId = idx('id') !== -1 ? String(row[idx('id')] || '').trim() : '';
+    if (rawSheetStoId) stoIdMap.set(rawSheetStoId, stoId);
     importedStos++;
   }
 
   let importedPoints = 0;
+  const pointIdMap = new Map();
   if (ptRows.length >= 2) {
     const pHeaders = ptRows[0].map((h) => String(h).trim().toLowerCase());
     const pIdx = (name) => pHeaders.indexOf(name);
@@ -627,13 +754,369 @@ export async function pullMasterFromGoogleSheet() {
       const exists = db
         .prepare('SELECT id FROM sto_points WHERE sto_id = ? AND type = ? AND location_room = ?')
         .get(sto.id, type, room);
-      if (!exists) {
-        db.prepare(
-          `INSERT INTO sto_points (sto_id, type, name, location_room, is_default, created_by, created_at)
-           VALUES (?, ?, ?, ?, 0, ?, ?)`
-        ).run(sto.id, type, name || `${type.toUpperCase()} — ${room}`, room, 'Google Sheet Import', nowIso);
+      let ptId;
+      if (exists) {
+        ptId = exists.id;
+      } else {
+        const pInfo = db
+          .prepare(
+            `INSERT INTO sto_points (sto_id, type, name, location_room, is_default, created_by, created_at)
+             VALUES (?, ?, ?, ?, 0, ?, ?)`
+          )
+          .run(sto.id, type, name || `${type.toUpperCase()} — ${room}`, room, 'Google Sheet Import', nowIso);
+        ptId = Number(pInfo.lastInsertRowid);
         importedPoints++;
       }
+      const rawPtId = pIdx('id') !== -1 ? String(row[pIdx('id')] || '').trim() : '';
+      if (rawPtId) pointIdMap.set(rawPtId, ptId);
+    }
+  }
+
+  let importedSlots = 0;
+  const slotIdMap = new Map();
+  if (slotRows.length >= 2) {
+    const sH = slotRows[0].map((h) => String(h).trim().toLowerCase());
+    const sIdx = (n) => sH.indexOf(n);
+    const validSlotStatuses = new Set(['OPEN', 'HIJAU', 'TEMUAN', 'TERLEWAT']);
+    for (const row of slotRows.slice(1)) {
+      const stoCode = sIdx('sto_code') !== -1 ? String(row[sIdx('sto_code')] || '').trim().toUpperCase() : '';
+      const rawStoId = sIdx('sto_id') !== -1 ? String(row[sIdx('sto_id')] || '').trim() : '';
+      const stoId = (stoCode && stoByCode.get(stoCode)) || stoIdMap.get(rawStoId);
+      if (!stoId) continue;
+
+      const shiftDate = String(row[sIdx('shift_date')] || '').trim() || nowIso.slice(0, 10);
+      const slotLabel = String(row[sIdx('slot_label')] || '').trim() || 'Slot Patroli';
+      const slotNumber = Number(row[sIdx('slot_number')]) || 1;
+      const openedAt = toIsoStringOrEmpty(row[sIdx('opened_at')]) || nowIso;
+      const deadlineAt = toIsoStringOrEmpty(row[sIdx('deadline_at')]) || nowIso;
+      const remCount = Number(row[sIdx('reminder_count')]) || 0;
+      const lastRemAt = toIsoStringOrEmpty(row[sIdx('last_reminder_at')]) || null;
+      const rawStatus = String(row[sIdx('status')] || '').trim().toUpperCase();
+      const status = validSlotStatuses.has(rawStatus) ? rawStatus : 'OPEN';
+      const submittedAt = toIsoStringOrEmpty(row[sIdx('submitted_at')]) || null;
+      const officerName = String(row[sIdx('officer_name')] || '').trim();
+      const korlapNotified = parseBoolCell(row[sIdx('korlap_notified')]) ? 1 : 0;
+      const gpsLat = row[sIdx('gps_lat')] !== '' && row[sIdx('gps_lat')] != null ? Number(row[sIdx('gps_lat')]) : null;
+      const gpsLng = row[sIdx('gps_lng')] !== '' && row[sIdx('gps_lng')] != null ? Number(row[sIdx('gps_lng')]) : null;
+      const gpsAcc = row[sIdx('gps_accuracy')] !== '' && row[sIdx('gps_accuracy')] != null ? Number(row[sIdx('gps_accuracy')]) : null;
+      const notes = String(row[sIdx('notes')] || '');
+
+      const existingSlot = db
+        .prepare(
+          'SELECT id, status, reminder_count FROM patrol_slots WHERE sto_id = ? AND shift_date = ? AND slot_number = ? AND opened_at = ?'
+        )
+        .get(stoId, shiftDate, slotNumber, openedAt);
+
+      let slotId;
+      if (existingSlot) {
+        slotId = existingSlot.id;
+        if (existingSlot.status === 'OPEN' && status !== 'OPEN') {
+          db.prepare(
+            `UPDATE patrol_slots SET status = ?, reminder_count = MAX(reminder_count, ?), last_reminder_at = COALESCE(?, last_reminder_at), submitted_at = COALESCE(?, submitted_at), korlap_notified = MAX(korlap_notified, ?), notes = COALESCE(NULLIF(?, ''), notes) WHERE id = ?`
+          ).run(status, remCount, lastRemAt, submittedAt, korlapNotified, notes, slotId);
+        }
+      } else {
+        const info = db
+          .prepare(
+            `INSERT INTO patrol_slots (sto_id, shift_date, slot_label, slot_number, opened_at, deadline_at, reminder_count, last_reminder_at, status, submitted_at, officer_name, korlap_notified, gps_lat, gps_lng, gps_accuracy, gps_verified, notes)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            stoId,
+            shiftDate,
+            slotLabel,
+            slotNumber,
+            openedAt,
+            deadlineAt,
+            remCount,
+            lastRemAt,
+            status,
+            submittedAt,
+            officerName,
+            korlapNotified,
+            gpsLat,
+            gpsLng,
+            gpsAcc,
+            gpsLat != null ? 1 : 0,
+            notes
+          );
+        slotId = Number(info.lastInsertRowid);
+        importedSlots++;
+      }
+
+      const rawSheetSlotId = sIdx('id') !== -1 ? String(row[sIdx('id')] || '').trim() : '';
+      if (rawSheetSlotId) slotIdMap.set(rawSheetSlotId, slotId);
+    }
+  }
+
+  const slotAnomalyPhotos = new Map();
+  if (detailRows.length >= 2) {
+    const dH = detailRows[0].map((h) => String(h).trim().toLowerCase());
+    const dIdx = (n) => dH.indexOf(n);
+    const validItemStatus = new Set(['ada', 'tidak_ada']);
+    const validCategories = new Set(['grounding', 'solar_harian', 'solar_bulanan']);
+
+    for (const row of detailRows.slice(1)) {
+      const rawSlotId = dIdx('slot_id') !== -1 ? String(row[dIdx('slot_id')] || '').trim() : '';
+      const slotId = slotIdMap.get(rawSlotId);
+      if (!slotId) continue;
+
+      const rawCategory = String(row[dIdx('category')] || 'grounding').trim();
+      const category = validCategories.has(rawCategory) ? rawCategory : 'grounding';
+      const pointName = String(row[dIdx('point_name')] || '').trim() || 'Titik Patroli';
+      const capturedAt = toIsoStringOrEmpty(row[dIdx('captured_at')]) || nowIso;
+      const photoPath = String(row[dIdx('photo_path')] || '').trim();
+      const isAnomaly = parseBoolCell(row[dIdx('is_anomaly')]) ? 1 : 0;
+
+      if (isAnomaly && photoPath.startsWith('data:image/')) {
+        const list = slotAnomalyPhotos.get(slotId) || [];
+        list.push({ label: pointName, photo_path: photoPath, captured_at: capturedAt });
+        slotAnomalyPhotos.set(slotId, list);
+      }
+
+      const existsItem = db
+        .prepare(
+          'SELECT id FROM patrol_items WHERE slot_id = ? AND category = ? AND point_name = ? AND captured_at = ?'
+        )
+        .get(slotId, category, pointName, capturedAt);
+      if (existsItem) continue;
+
+      const rawPtId = dIdx('point_id') !== -1 ? String(row[dIdx('point_id')] || '').trim() : '';
+      const mappedPtId = rawPtId ? pointIdMap.get(rawPtId) || null : null;
+      const rawItemStatus = String(row[dIdx('status')] || 'ada').trim();
+      const itemStatus = validItemStatus.has(rawItemStatus) ? rawItemStatus : 'ada';
+
+      db.prepare(
+        `INSERT INTO patrol_items (slot_id, category, point_id, point_type, point_name, location_room, status, notes, photo_path, captured_at, gps_lat, gps_lng, gps_accuracy, is_anomaly)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        slotId,
+        category,
+        mappedPtId,
+        String(row[dIdx('point_type')] || category),
+        pointName,
+        String(row[dIdx('location_room')] || ''),
+        itemStatus,
+        String(row[dIdx('notes')] || ''),
+        photoPath,
+        capturedAt,
+        Number(row[dIdx('gps_lat')]) || -6.2,
+        Number(row[dIdx('gps_lng')]) || 106.8166,
+        Number(row[dIdx('gps_accuracy')]) || 10,
+        isAnomaly
+      );
+    }
+  }
+
+  let importedFindings = 0;
+  const findingIdMap = new Map();
+  if (findingRows.length >= 2) {
+    const fH = findingRows[0].map((h) => String(h).trim().toLowerCase());
+    const fIdx = (n) => fH.indexOf(n);
+    const statusOrder = { LAPORAN_OM: 1, VERIFIKASI: 2, ESKALASI: 3, DITUTUP: 4 };
+    const validUrgency = new Set(['normal', 'tinggi', 'kritis']);
+
+    for (const row of findingRows.slice(1)) {
+      const code = String(row[fIdx('code')] || '').trim();
+      if (!code) continue;
+
+      const stoCode = fIdx('sto_code') !== -1 ? String(row[fIdx('sto_code')] || '').trim().toUpperCase() : '';
+      const rawStoId = fIdx('sto_id') !== -1 ? String(row[fIdx('sto_id')] || '').trim() : '';
+      const stoId = (stoCode && stoByCode.get(stoCode)) || stoIdMap.get(rawStoId);
+      if (!stoId) continue;
+
+      const rawSlotId = fIdx('slot_id') !== -1 ? String(row[fIdx('slot_id')] || '').trim() : '';
+      const mappedSlotId = rawSlotId ? slotIdMap.get(rawSlotId) || null : null;
+      const source = String(row[fIdx('source')] || '').trim() === 'lapor_darurat' ? 'lapor_darurat' : 'slot_anomali';
+      const title = String(row[fIdx('title')] || '').trim() || `Temuan ${code}`;
+      const description = String(row[fIdx('description')] || '').trim();
+      const rawUrg = String(row[fIdx('urgency')] || 'normal').trim().toLowerCase();
+      const urgency = validUrgency.has(rawUrg) ? rawUrg : 'normal';
+      const reportedBy = String(row[fIdx('reported_by')] || 'Petugas').trim();
+      const reportedAt = toIsoStringOrEmpty(row[fIdx('reported_at')]) || nowIso;
+      const gpsLat = row[fIdx('gps_lat')] !== '' && row[fIdx('gps_lat')] != null ? Number(row[fIdx('gps_lat')]) : null;
+      const gpsLng = row[fIdx('gps_lng')] !== '' && row[fIdx('gps_lng')] != null ? Number(row[fIdx('gps_lng')]) : null;
+      const rawStatus = String(row[fIdx('status')] || 'LAPORAN_OM').trim().toUpperCase();
+      const status = statusOrder[rawStatus] ? rawStatus : 'LAPORAN_OM';
+      const verifiedBy = String(row[fIdx('verified_by')] || '') || null;
+      const verifiedAt = toIsoStringOrEmpty(row[fIdx('verified_at')]) || null;
+      const verificationNotes = String(row[fIdx('verification_notes')] || '') || null;
+      const escalatedTo = String(row[fIdx('escalated_to')] || '') || null;
+      const escalatedAt = toIsoStringOrEmpty(row[fIdx('escalated_at')]) || null;
+      const escalationNotes = String(row[fIdx('escalation_notes')] || '') || null;
+      const closedBy = String(row[fIdx('closed_by')] || '') || null;
+      const closedAt = toIsoStringOrEmpty(row[fIdx('closed_at')]) || null;
+      const resolutionNotes = String(row[fIdx('resolution_notes')] || '') || null;
+      const remCount = fIdx('reminder_count') !== -1 ? Number(row[fIdx('reminder_count')]) || 0 : 0;
+      const lastRemAt = fIdx('last_reminder_at') !== -1 ? toIsoStringOrEmpty(row[fIdx('last_reminder_at')]) || null : null;
+
+      const existing = db.prepare('SELECT id, status, reminder_count, last_reminder_at FROM findings WHERE code = ?').get(code);
+      let findingId;
+      if (existing) {
+        findingId = existing.id;
+        const shouldAdvanceStatus = (statusOrder[status] || 1) > (statusOrder[existing.status] || 1);
+        db.prepare(
+          `UPDATE findings
+           SET status = ?,
+               verified_by = COALESCE(?, verified_by),
+               verified_at = COALESCE(?, verified_at),
+               verification_notes = COALESCE(?, verification_notes),
+               escalated_to = COALESCE(?, escalated_to),
+               escalated_at = COALESCE(?, escalated_at),
+               escalation_notes = COALESCE(?, escalation_notes),
+               closed_by = COALESCE(?, closed_by),
+               closed_at = COALESCE(?, closed_at),
+               resolution_notes = COALESCE(?, resolution_notes),
+               reminder_count = MAX(reminder_count, ?),
+               last_reminder_at = COALESCE(?, last_reminder_at)
+           WHERE id = ?`
+        ).run(
+          shouldAdvanceStatus ? status : existing.status,
+          verifiedBy,
+          verifiedAt,
+          verificationNotes,
+          escalatedTo,
+          escalatedAt,
+          escalationNotes,
+          closedBy,
+          closedAt,
+          resolutionNotes,
+          remCount,
+          lastRemAt,
+          findingId
+        );
+      } else {
+        const photos = mappedSlotId ? slotAnomalyPhotos.get(mappedSlotId) || [] : [];
+        const fInfo = db
+          .prepare(
+            `INSERT INTO findings (code, source, sto_id, slot_id, title, description, urgency, reported_by, reported_at, gps_lat, gps_lng, gps_accuracy, photos_json, status, verified_by, verified_at, verification_notes, escalated_to, escalated_at, escalation_notes, closed_by, closed_at, resolution_notes, reminder_count, last_reminder_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 10, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            code,
+            source,
+            stoId,
+            mappedSlotId,
+            title,
+            description,
+            urgency,
+            reportedBy,
+            reportedAt,
+            gpsLat,
+            gpsLng,
+            JSON.stringify(photos),
+            status,
+            verifiedBy,
+            verifiedAt,
+            verificationNotes,
+            escalatedTo,
+            escalatedAt,
+            escalationNotes,
+            closedBy,
+            closedAt,
+            resolutionNotes,
+            remCount,
+            lastRemAt
+          );
+        findingId = Number(fInfo.lastInsertRowid);
+        importedFindings++;
+      }
+
+      const rawSheetFindingId = fIdx('id') !== -1 ? String(row[fIdx('id')] || '').trim() : '';
+      if (rawSheetFindingId) findingIdMap.set(rawSheetFindingId, findingId);
+    }
+  }
+
+  let importedTelegramLogs = 0;
+  if (telegramLogRows.length >= 2) {
+    const tH = telegramLogRows[0].map((h) => String(h).trim().toLowerCase());
+    const tIdx = (n) => tH.indexOf(n);
+    const validRoles = new Set(['TIM_OM', 'KORLAP']);
+    const validEvents = new Set([
+      'ANOMALI_PATROLI',
+      'LAPOR_DARURAT',
+      'SLOT_TERLEWAT',
+      'REMINDER_SLA',
+      'REMINDER_TEMUAN',
+      'UPDATE_OM',
+    ]);
+
+    for (const row of telegramLogRows.slice(1)) {
+      const role = String(row[tIdx('recipient_role')] || '').trim().toUpperCase();
+      const eventType = String(row[tIdx('event_type')] || '').trim().toUpperCase();
+      const messageText = String(row[tIdx('message_text')] || '');
+      if (!validRoles.has(role) || !validEvents.has(eventType) || !messageText) continue;
+
+      const stoCode = tIdx('sto_code') !== -1 ? String(row[tIdx('sto_code')] || '').trim().toUpperCase() : '';
+      const stoId = stoCode ? stoByCode.get(stoCode) || null : null;
+      const rawSlotId = tIdx('slot_id') !== -1 ? String(row[tIdx('slot_id')] || '').trim() : '';
+      const mappedSlotId = rawSlotId ? slotIdMap.get(rawSlotId) || null : null;
+      const rawFindingId = tIdx('finding_id') !== -1 ? String(row[tIdx('finding_id')] || '').trim() : '';
+      const mappedFindingId = rawFindingId ? findingIdMap.get(rawFindingId) || null : null;
+      const createdAt = toIsoStringOrEmpty(row[tIdx('created_at')]) || nowIso;
+
+      const existsLog = db
+        .prepare(
+          'SELECT id FROM telegram_logs WHERE recipient_role = ? AND event_type = ? AND created_at = ?'
+        )
+        .get(role, eventType, createdAt);
+      if (existsLog) continue;
+
+      db.prepare(
+        `INSERT INTO telegram_logs (recipient_role, event_type, sto_id, slot_id, finding_id, message_text, photos_json, delivery_mode, delivery_status, telegram_response, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?)`
+      ).run(
+        role,
+        eventType,
+        stoId,
+        mappedSlotId,
+        mappedFindingId,
+        messageText,
+        String(row[tIdx('delivery_mode')] || 'SIMULATED'),
+        String(row[tIdx('delivery_status')] || 'SENT'),
+        String(row[tIdx('telegram_response')] || ''),
+        createdAt
+      );
+      importedTelegramLogs++;
+    }
+  }
+
+  if (securityLogRows.length >= 2) {
+    const kH = securityLogRows[0].map((h) => String(h).trim().toLowerCase());
+    const kIdx = (n) => kH.indexOf(n);
+    for (const row of securityLogRows.slice(1)) {
+      const eventType = String(row[kIdx('event_type')] || '').trim();
+      const officerName = String(row[kIdx('officer_name')] || '').trim();
+      const createdAt = toIsoStringOrEmpty(row[kIdx('created_at')]) || nowIso;
+      if (!eventType || !officerName) continue;
+
+      const existsSec = db
+        .prepare('SELECT id FROM security_logs WHERE event_type = ? AND officer_name = ? AND created_at = ?')
+        .get(eventType, officerName, createdAt);
+      if (existsSec) continue;
+
+      const stoCode = kIdx('sto_code') !== -1 ? String(row[kIdx('sto_code')] || '').trim().toUpperCase() : '';
+      const stoId = stoCode ? stoByCode.get(stoCode) || null : null;
+      const rawSlotId = kIdx('slot_id') !== -1 ? String(row[kIdx('slot_id')] || '').trim() : '';
+      const mappedSlotId = rawSlotId ? slotIdMap.get(rawSlotId) || null : null;
+
+      db.prepare(
+        `INSERT INTO security_logs (sto_id, slot_id, officer_name, event_type, reason, lat, lng, accuracy, distance_to_sto_m, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        stoId,
+        mappedSlotId,
+        officerName,
+        eventType,
+        String(row[kIdx('reason')] || ''),
+        row[kIdx('lat')] !== '' && row[kIdx('lat')] != null ? Number(row[kIdx('lat')]) : null,
+        row[kIdx('lng')] !== '' && row[kIdx('lng')] != null ? Number(row[kIdx('lng')]) : null,
+        row[kIdx('accuracy')] !== '' && row[kIdx('accuracy')] != null ? Number(row[kIdx('accuracy')]) : null,
+        row[kIdx('distance_to_sto_m')] !== '' && row[kIdx('distance_to_sto_m')] != null
+          ? Number(row[kIdx('distance_to_sto_m')])
+          : null,
+        createdAt
+      );
     }
   }
 
@@ -641,5 +1124,14 @@ export async function pullMasterFromGoogleSheet() {
     'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   ).run('gsheet_last_sync_at', nowIso);
 
-  return { ok: true, mode: sourceMode, importedStos, importedPoints, spreadsheetId };
+  return {
+    ok: true,
+    mode: sourceMode,
+    importedStos,
+    importedPoints,
+    importedSlots,
+    importedFindings,
+    importedTelegramLogs,
+    spreadsheetId,
+  };
 }

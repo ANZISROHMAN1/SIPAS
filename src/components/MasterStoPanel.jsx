@@ -192,7 +192,7 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Gagal menarik data dari Google Sheets');
       setSyncMessage(
-        `Berhasil tarik dari Google Sheets: ${data.importedStos} STO dan ${data.importedPoints} titik referensi disinkronkan.`
+        `Berhasil tarik dari Google Sheets: ${data.importedStos || 0} STO, ${data.importedPoints || 0} titik, ${data.importedSlots || 0} slot, & ${data.importedFindings || 0} temuan OM disinkronkan (${data.mode}).`
       );
       await onRefresh();
     } catch (err) {
@@ -836,8 +836,13 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                 </li>
                 <li>Hapus kode bawaan di <code>Code.gs</code>, lalu salin &amp; tempel kode di bawah ini dan simpan.</li>
                 <li>
-                  Klik <strong>Deploy → New deployment</strong> → pilih tipe <strong>Web app</strong> → set{' '}
+                  Klik <strong>Deploy → New deployment</strong> (atau <strong>Manage deployments → Edit → New version</strong> bila update) → tipe <strong>Web app</strong> → set{' '}
                   <em>Execute as</em>: <strong>Me</strong> &amp; <em>Who has access</em>: <strong>Anyone</strong>.
+                </li>
+                <li>
+                  <em>(Opsional Reminder 24/7):</em> Di editor Apps Script, pilih fungsi{' '}
+                  <code>pasangTriggerOtomatis5Menit</code> lalu klik <strong>Run</strong> agar Google Sheet{' '}
+                  <code>Temuan_OM</code> &amp; <code>Patrol_Slots</code> memicu reminder Telegram otomatis tiap 5 menit.
                 </li>
                 <li>Salin URL Web App (<code>.../exec</code>), tempel di form bawah lalu klik <strong>Uji Koneksi &amp; Simpan</strong>.</li>
               </ol>

@@ -1,15 +1,16 @@
 /**
- * SIPAS — Sistem Patroli STO (Google Apps Script Standalone Web App Bridge)
+ * SIPAS — Sistem Patroli STO (Google Apps Script Standalone Web App + 24/7 Reminder Bridge)
  *
- * Cara pasang:
+ * Cara pasang / update:
  * 1. Buka Google Spreadsheet SIPAS Anda -> menu Extensions -> Apps Script
- * 2. Hapus seluruh isi Code.gs bawaan, lalu tempel kode ini dan simpan (Ctrl+S / Cmd+S)
- * 3. Klik Deploy -> New deployment -> pilih jenis "Web app"
- *    - Description : SIPAS Bridge
- *    - Execute as  : Me
+ * 2. Hapus seluruh isi Code.gs bawaan, tempel kode ini, lalu simpan (Ctrl+S / Cmd+S)
+ * 3. Untuk mengaktifkan Web App: Deploy -> New deployment (atau Manage deployments -> Edit -> New version)
+ *    - Type       : Web app
+ *    - Execute as : Me
  *    - Who has access: Anyone
- * 4. Klik Deploy -> Authorize access -> salin Web app URL (.../exec)
- * 5. Tempel URL tersebut ke Pengaturan Google Sheets di website SIPAS.
+ * 4. Untuk mengaktifkan Reminder 24/7 langsung dari Google Sheet (Temuan_OM & Patrol_Slots):
+ *    - Di editor Apps Script, pilih fungsi `pasangTriggerOtomatis5Menit` lalu klik Run (1x saja untuk izin trigger),
+ *      ATAU simpan pengaturan Bot Telegram di menu "Bot Telegram & Audit" pada website SIPAS.
  */
 
 const SPREADSHEET_ID = '1XZ6-ZmWA70TGZa0vfUxoJVRGDE7zq1dhDkDz_C016z4';
@@ -30,6 +31,347 @@ function jsonResponse(obj) {
   );
 }
 
+function readSheetValues_(ss, name) {
+  const sheet = ss.getSheetByName(name);
+  return sheet ? sheet.getDataRange().getValues() : [];
+}
+
+function formatWibAppsScript_(dateObj) {
+  return Utilities.formatDate(dateObj || new Date(), 'Asia/Jakarta', 'dd MMM yyyy, HH:mm:ss') + ' WIB';
+}
+
+function sendTelegramApi_(botToken, chatId, text) {
+  if (!botToken || !chatId) {
+    return {
+      mode: 'SIMULATED',
+      status: 'SENT',
+      detail: 'Disimpan di Log_Telegram Sheet (Token/Chat ID Apps Script belum diatur)',
+    };
+  }
+  try {
+    const url = 'https://api.telegram.org/bot' + botToken + '/sendMessage';
+    const res = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      muteHttpExceptions: true,
+      payload: JSON.stringify({
+        chat_id: String(chatId).trim(),
+        text: text,
+        parse_mode: 'Markdown',
+      }),
+    });
+    const code = res.getResponseCode();
+    const json = JSON.parse(res.getContentText() || '{}');
+    if (code >= 200 && code < 300 && json.ok) {
+      return {
+        mode: 'TELEGRAM_API',
+        status: 'SENT',
+        detail: 'Message ID ' + (json.result && json.result.message_id ? json.result.message_id : 'OK') + ' terkirim (Apps Script 24/7)',
+      };
+    }
+    return {
+      mode: 'TELEGRAM_API',
+      status: 'FAILED',
+      detail: json.description || ('HTTP ' + code),
+    };
+  } catch (err) {
+    return {
+      mode: 'TELEGRAM_API',
+      status: 'FAILED',
+      detail: String(err && err.message ? err.message : err),
+    };
+  }
+}
+
+function appendLogTelegramRow_(ss, entry) {
+  let logSheet = ss.getSheetByName('Log_Telegram');
+  const headers = [
+    'id',
+    'recipient_role',
+    'event_type',
+    'sto_code',
+    'slot_id',
+    'finding_id',
+    'message_text',
+    'delivery_mode',
+    'delivery_status',
+    'telegram_response',
+    'created_at',
+  ];
+  if (!logSheet) {
+    logSheet = ss.insertSheet('Log_Telegram');
+    logSheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+  }
+  const nextId = Math.max(1, logSheet.getLastRow());
+  logSheet.appendRow([
+    nextId,
+    entry.recipientRole || 'TIM_OM',
+    entry.eventType || 'REMINDER_TEMUAN',
+    entry.stoCode || '',
+    entry.slotId || '',
+    entry.findingId || '',
+    entry.messageText || '',
+    entry.deliveryMode || 'SIMULATED',
+    entry.deliveryStatus || 'SENT',
+    entry.telegramResponse || '',
+    entry.createdAt || new Date().toISOString(),
+  ]);
+}
+
+function ensureColumnIndex_(sheet, headers, colName) {
+  let idx = headers.indexOf(colName);
+  if (idx !== -1) return idx;
+  idx = headers.length;
+  headers.push(colName);
+  sheet.getRange(1, idx + 1).setValue(colName);
+  return idx;
+}
+
+function processRemindersInsideLock_(ss) {
+  const props = PropertiesService.getScriptProperties();
+  const botToken = (props.getProperty('SIPAS_TELEGRAM_BOT_TOKEN') || '').trim();
+  const omChatId = (props.getProperty('SIPAS_TELEGRAM_OM_CHAT_ID') || '').trim();
+  const korlapChatId = (props.getProperty('SIPAS_TELEGRAM_KORLAP_CHAT_ID') || '').trim();
+  const findingIntervalMins = Math.max(1, Number(props.getProperty('SIPAS_FINDING_REMINDER_MINUTES') || '30') || 30);
+
+  const now = new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  let sentFindings = 0;
+  let sentSlots = 0;
+
+  // 1. Cek Temuan_OM yang masih terbuka (LAPORAN_OM, VERIFIKASI, ESKALASI)
+  const temuanSheet = ss.getSheetByName('Temuan_OM');
+  if (temuanSheet && temuanSheet.getLastRow() >= 2) {
+    const data = temuanSheet.getDataRange().getValues();
+    const headers = data[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    const colStatus = headers.indexOf('status');
+    const colReportedAt = headers.indexOf('reported_at');
+    if (colStatus !== -1 && colReportedAt !== -1) {
+      const colRemCount = ensureColumnIndex_(temuanSheet, headers, 'reminder_count');
+      const colLastRem = ensureColumnIndex_(temuanSheet, headers, 'last_reminder_at');
+      const colId = headers.indexOf('id');
+      const colCode = headers.indexOf('code');
+      const colStoCode = headers.indexOf('sto_code');
+      const colSlotId = headers.indexOf('slot_id');
+      const colTitle = headers.indexOf('title');
+      const colDesc = headers.indexOf('description');
+      const colUrgency = headers.indexOf('urgency');
+      const colReporter = headers.indexOf('reported_by');
+
+      for (let r = 1; r < data.length; r++) {
+        const row = data[r];
+        const status = String(row[colStatus] || '').trim().toUpperCase();
+        if (['LAPORAN_OM', 'VERIFIKASI', 'ESKALASI'].indexOf(status) === -1) continue;
+
+        const currentRemCount = Number(row[colRemCount]) || 0;
+        if (currentRemCount >= 24) continue;
+
+        const anchorRaw = row[colLastRem] || row[colReportedAt];
+        if (!anchorRaw) continue;
+        const anchorMs = new Date(anchorRaw).getTime();
+        if (isNaN(anchorMs)) continue;
+
+        const elapsedMins = (nowMs - anchorMs) / 60000;
+        if (elapsedMins < findingIntervalMins) continue;
+
+        const nextCount = currentRemCount + 1;
+        const reportedMs = new Date(row[colReportedAt]).getTime();
+        const openMins = !isNaN(reportedMs) ? Math.max(1, Math.round((nowMs - reportedMs) / 60000)) : Math.round(elapsedMins);
+        const stoCode = colStoCode !== -1 ? String(row[colStoCode] || '') : '';
+        const code = colCode !== -1 ? String(row[colCode] || '') : '';
+        const findingId = colId !== -1 ? row[colId] : '';
+        const slotId = colSlotId !== -1 ? row[colSlotId] : '';
+        const title = colTitle !== -1 ? String(row[colTitle] || '') : '';
+        const desc = colDesc !== -1 ? String(row[colDesc] || '') : '';
+        const urgency = colUrgency !== -1 ? String(row[colUrgency] || 'normal').toUpperCase() : 'NORMAL';
+        const reporter = colReporter !== -1 ? String(row[colReporter] || 'Petugas') : 'Petugas';
+
+        const messageText =
+          '⏰ *REMINDER TEMUAN BELUM DITUTUP (GOOGLE SHEET 24/7 #' + nextCount + ')*\n' +
+          'Kode: ' + code + '\n' +
+          'STO: ' + stoCode + '\n' +
+          'Status Saat Ini: ' + status.replace(/_/g, ' ') + ' • Urgensi: ' + urgency + '\n' +
+          'Pelapor: ' + reporter + '\n' +
+          'Durasi Terbuka: ±' + openMins + ' menit\n' +
+          'Judul: ' + title + '\n' +
+          'Detail: ' + desc + '\n' +
+          'Mohon segera tindak lanjut & tutup temuan di SIPAS.';
+
+        const omSend = sendTelegramApi_(botToken, omChatId, messageText);
+        appendLogTelegramRow_(ss, {
+          recipientRole: 'TIM_OM',
+          eventType: 'REMINDER_TEMUAN',
+          stoCode: stoCode,
+          slotId: slotId,
+          findingId: findingId,
+          messageText: messageText,
+          deliveryMode: omSend.mode,
+          deliveryStatus: omSend.status,
+          telegramResponse: omSend.detail,
+          createdAt: nowIso,
+        });
+
+        if (!korlapChatId || korlapChatId !== omChatId) {
+          const korlapSend = sendTelegramApi_(botToken, korlapChatId, messageText);
+          appendLogTelegramRow_(ss, {
+            recipientRole: 'KORLAP',
+            eventType: 'REMINDER_TEMUAN',
+            stoCode: stoCode,
+            slotId: slotId,
+            findingId: findingId,
+            messageText: messageText,
+            deliveryMode: korlapSend.mode,
+            deliveryStatus: korlapSend.status,
+            telegramResponse: korlapSend.detail,
+            createdAt: nowIso,
+          });
+        }
+
+        temuanSheet.getRange(r + 1, colRemCount + 1).setValue(nextCount);
+        temuanSheet.getRange(r + 1, colLastRem + 1).setValue(nowIso);
+        sentFindings++;
+      }
+    }
+  }
+
+  // 2. Cek Patrol_Slots yang masih OPEN untuk Reminder 1/2 (30m), 2/2 (50m), dan TERLEWAT (>1 jam)
+  const slotSheet = ss.getSheetByName('Patrol_Slots');
+  if (slotSheet && slotSheet.getLastRow() >= 2) {
+    const sData = slotSheet.getDataRange().getValues();
+    const sHeaders = sData[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    const cId = sHeaders.indexOf('id');
+    const cStoCode = sHeaders.indexOf('sto_code');
+    const cStoName = sHeaders.indexOf('sto_name');
+    const cLabel = sHeaders.indexOf('slot_label');
+    const cOpened = sHeaders.indexOf('opened_at');
+    const cDeadline = sHeaders.indexOf('deadline_at');
+    const cRem = sHeaders.indexOf('reminder_count');
+    const cLastRem = sHeaders.indexOf('last_reminder_at');
+    const cStatus = sHeaders.indexOf('status');
+    const cOfficer = sHeaders.indexOf('officer_name');
+    const cKorlapNotified = sHeaders.indexOf('korlap_notified');
+    const cNotes = sHeaders.indexOf('notes');
+
+    if (cStatus !== -1 && cOpened !== -1 && cDeadline !== -1 && cRem !== -1) {
+      for (let r = 1; r < sData.length; r++) {
+        const row = sData[r];
+        if (String(row[cStatus] || '').trim().toUpperCase() !== 'OPEN') continue;
+
+        const openedMs = new Date(row[cOpened]).getTime();
+        const deadlineMs = new Date(row[cDeadline]).getTime();
+        if (isNaN(openedMs) || isNaN(deadlineMs)) continue;
+
+        const remCount = Number(row[cRem]) || 0;
+        const elapsedMins = (nowMs - openedMs) / 60000;
+        const slotId = cId !== -1 ? row[cId] : '';
+        const stoCode = cStoCode !== -1 ? String(row[cStoCode] || '') : '';
+        const stoName = cStoName !== -1 ? String(row[cStoName] || stoCode) : stoCode;
+        const slotLabel = cLabel !== -1 ? String(row[cLabel] || '') : '';
+        const officer = cOfficer !== -1 ? String(row[cOfficer] || 'Petugas') : 'Petugas';
+
+        if (nowMs > deadlineMs) {
+          slotSheet.getRange(r + 1, cStatus + 1).setValue('TERLEWAT');
+          if (cKorlapNotified !== -1) slotSheet.getRange(r + 1, cKorlapNotified + 1).setValue('YA');
+          if (cNotes !== -1) slotSheet.getRange(r + 1, cNotes + 1).setValue('Melewati batas SLA 1 jam (Apps Script 24/7)');
+
+          const msg =
+            '⚠️ *SLOT PATROLI TERLEWAT — INFO KORLAP*\n' +
+            'STO: ' + stoCode + ' (' + stoName + ')\n' +
+            'Slot: ' + slotLabel + '\n' +
+            'Petugas: ' + officer + '\n' +
+            'Batas SLA: ' + formatWibAppsScript_(new Date(deadlineMs)) + '\n' +
+            'Status: Tidak submit dalam 1 jam (Reminder terkirim: ' + remCount + '/2).';
+
+          const sendRes = sendTelegramApi_(botToken, korlapChatId || omChatId, msg);
+          appendLogTelegramRow_(ss, {
+            recipientRole: 'KORLAP',
+            eventType: 'SLOT_TERLEWAT',
+            stoCode: stoCode,
+            slotId: slotId,
+            messageText: msg,
+            deliveryMode: sendRes.mode,
+            deliveryStatus: sendRes.status,
+            telegramResponse: sendRes.detail,
+            createdAt: nowIso,
+          });
+          sentSlots++;
+        } else if (elapsedMins >= 50 && remCount < 2) {
+          const remaining = Math.max(1, Math.round((deadlineMs - nowMs) / 60000));
+          slotSheet.getRange(r + 1, cRem + 1).setValue(2);
+          if (cLastRem !== -1) slotSheet.getRange(r + 1, cLastRem + 1).setValue(nowIso);
+          const msg =
+            '⏰ *REMINDER 2/2 (TERAKHIR) PATROLI STO*\n' +
+            'STO: ' + stoCode + ' (' + stoName + ')\n' +
+            'Slot: ' + slotLabel + '\n' +
+            'Petugas: ' + officer + '\n' +
+            'Sisa waktu SLA: ±' + remaining + ' menit sebelum slot ditandai TERLEWAT.';
+          const sendRes = sendTelegramApi_(botToken, korlapChatId || omChatId, msg);
+          appendLogTelegramRow_(ss, {
+            recipientRole: 'KORLAP',
+            eventType: 'REMINDER_SLA',
+            stoCode: stoCode,
+            slotId: slotId,
+            messageText: msg,
+            deliveryMode: sendRes.mode,
+            deliveryStatus: sendRes.status,
+            telegramResponse: sendRes.detail,
+            createdAt: nowIso,
+          });
+          sentSlots++;
+        } else if (elapsedMins >= 30 && remCount < 1) {
+          const remaining = Math.max(1, Math.round((deadlineMs - nowMs) / 60000));
+          slotSheet.getRange(r + 1, cRem + 1).setValue(1);
+          if (cLastRem !== -1) slotSheet.getRange(r + 1, cLastRem + 1).setValue(nowIso);
+          const msg =
+            '🔔 *REMINDER 1/2 PATROLI STO*\n' +
+            'STO: ' + stoCode + ' (' + stoName + ')\n' +
+            'Slot: ' + slotLabel + '\n' +
+            'Petugas: ' + officer + '\n' +
+            'Sisa waktu SLA: ±' + remaining + ' menit.';
+          const sendRes = sendTelegramApi_(botToken, korlapChatId || omChatId, msg);
+          appendLogTelegramRow_(ss, {
+            recipientRole: 'KORLAP',
+            eventType: 'REMINDER_SLA',
+            stoCode: stoCode,
+            slotId: slotId,
+            messageText: msg,
+            deliveryMode: sendRes.mode,
+            deliveryStatus: sendRes.status,
+            telegramResponse: sendRes.detail,
+            createdAt: nowIso,
+          });
+          sentSlots++;
+        }
+      }
+    }
+  }
+
+  return { sentFindings: sentFindings, sentSlots: sentSlots, checkedAt: nowIso };
+}
+
+function jalankanReminderOtomatis() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(25000);
+  try {
+    const ss = getTargetSpreadsheet();
+    return processRemindersInsideLock_(ss);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function pasangTriggerOtomatis5Menit() {
+  const existing = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < existing.length; i++) {
+    if (existing[i].getHandlerFunction() === 'jalankanReminderOtomatis') {
+      ScriptApp.deleteTrigger(existing[i]);
+    }
+  }
+  ScriptApp.newTrigger('jalankanReminderOtomatis').timeBased().everyMinutes(5).create();
+  return { ok: true, intervalMinutes: 5 };
+}
+
 function doGet(e) {
   const params = (e && e.parameter) || {};
   const action = params.action || 'ping';
@@ -41,7 +383,7 @@ function doGet(e) {
     });
     return jsonResponse({
       ok: true,
-      service: 'SIPAS Google Apps Script Bridge',
+      service: 'SIPAS Google Apps Script Bridge v2 (24/7 Reminder)',
       spreadsheetName: ss.getName(),
       spreadsheetId: ss.getId(),
       sheets: sheets,
@@ -50,14 +392,24 @@ function doGet(e) {
   }
 
   if (action === 'pullMaster') {
-    const masterSheet = ss.getSheetByName('Master_STO');
-    const pointSheet = ss.getSheetByName('Titik_Referensi');
-    const masterRows = masterSheet ? masterSheet.getDataRange().getValues() : [];
-    const pointRows = pointSheet ? pointSheet.getDataRange().getValues() : [];
     return jsonResponse({
       ok: true,
-      masterRows: masterRows,
-      pointRows: pointRows,
+      masterRows: readSheetValues_(ss, 'Master_STO'),
+      pointRows: readSheetValues_(ss, 'Titik_Referensi'),
+      timestamp: new Date().toISOString(),
+    });
+  }
+
+  if (action === 'pullAll') {
+    return jsonResponse({
+      ok: true,
+      masterRows: readSheetValues_(ss, 'Master_STO'),
+      pointRows: readSheetValues_(ss, 'Titik_Referensi'),
+      slotRows: readSheetValues_(ss, 'Patrol_Slots'),
+      detailRows: readSheetValues_(ss, 'Detail_Patroli'),
+      findingRows: readSheetValues_(ss, 'Temuan_OM'),
+      telegramLogRows: readSheetValues_(ss, 'Log_Telegram'),
+      securityLogRows: readSheetValues_(ss, 'Log_Keamanan'),
       timestamp: new Date().toISOString(),
     });
   }
@@ -73,6 +425,53 @@ function doPost(e) {
     const payload = JSON.parse(raw);
     const ss = getTargetSpreadsheet(payload.spreadsheetId);
 
+    if (payload.action === 'saveTelegramConfig') {
+      const props = PropertiesService.getScriptProperties();
+      if (payload.botToken) {
+        props.setProperty('SIPAS_TELEGRAM_BOT_TOKEN', String(payload.botToken).trim());
+      } else if (payload.clearToken === true) {
+        props.deleteProperty('SIPAS_TELEGRAM_BOT_TOKEN');
+      }
+      if (payload.omChatId !== undefined) {
+        props.setProperty('SIPAS_TELEGRAM_OM_CHAT_ID', String(payload.omChatId || '').trim());
+      }
+      if (payload.korlapChatId !== undefined) {
+        props.setProperty('SIPAS_TELEGRAM_KORLAP_CHAT_ID', String(payload.korlapChatId || '').trim());
+      }
+      if (payload.findingReminderMinutes !== undefined) {
+        props.setProperty(
+          'SIPAS_FINDING_REMINDER_MINUTES',
+          String(Math.max(1, Number(payload.findingReminderMinutes) || 30))
+        );
+      }
+
+      let triggerActive = false;
+      let triggerNote = '';
+      try {
+        const hasTrigger = ScriptApp.getProjectTriggers().some(function (t) {
+          return t.getHandlerFunction() === 'jalankanReminderOtomatis';
+        });
+        if (!hasTrigger) {
+          ScriptApp.newTrigger('jalankanReminderOtomatis').timeBased().everyMinutes(5).create();
+        }
+        triggerActive = true;
+      } catch (trigErr) {
+        triggerNote = String(trigErr && trigErr.message ? trigErr.message : trigErr);
+      }
+
+      return jsonResponse({
+        ok: true,
+        triggerActive: triggerActive,
+        triggerNote: triggerNote,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+
+    if (payload.action === 'runReminders') {
+      const summary = processRemindersInsideLock_(ss);
+      return jsonResponse({ ok: true, summary: summary });
+    }
+
     if (payload.action === 'syncAll' && payload.tables) {
       const synced = [];
       Object.keys(payload.tables).forEach(function (sheetName) {
@@ -86,7 +485,6 @@ function doPost(e) {
           isNew = true;
         }
 
-        // Preserve header styling on row 1 while clearing old data rows safely
         const maxRows = Math.max(sheet.getLastRow(), 1);
         const maxCols = Math.max(sheet.getLastColumn(), rows[0].length);
         if (maxRows > 1) {
