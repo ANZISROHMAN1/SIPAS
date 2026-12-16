@@ -277,7 +277,30 @@ try {
   });
   assert.equal(closed.data.finding.status, 'DITUTUP');
 
-  console.log('9. Telegram Bot Interactive Commands (/start, /id, /status, /sto) & Secret Redaction...');
+  console.log('9. Open Finding Telegram Reminder (TIM_OM & KORLAP) + Closed Finding Guard...');
+  const remindOpen = await api(`/api/findings/${submitAnomaly.data.finding.id}/remind`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  assert.equal(remindOpen.status, 200);
+  assert.equal(remindOpen.data.ok, true);
+  assert.equal(remindOpen.data.reminderCount, 1);
+  assert.equal(remindOpen.data.finding.reminder_count, 1);
+
+  const remindClosed = await api(`/api/findings/${fId}/remind`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+  assert.equal(remindClosed.status, 400);
+
+  const dashAfterRemind = await api('/api/dashboard');
+  const remLogs = dashAfterRemind.data.telegramLogs.filter(
+    (l) => l.event_type === 'REMINDER_TEMUAN' && l.finding_id === submitAnomaly.data.finding.id
+  );
+  assert.ok(remLogs.some((l) => l.recipient_role === 'TIM_OM'));
+  assert.ok(remLogs.some((l) => l.recipient_role === 'KORLAP'));
+
+  console.log('10. Telegram Bot Interactive Commands (/start, /id, /status, /sto) & Secret Redaction...');
   const webhookHealth = await api('/api/telegram/webhook');
   assert.equal(webhookHealth.status, 200);
   assert.equal(webhookHealth.data.ok, true);
@@ -345,14 +368,16 @@ try {
     body: JSON.stringify({
       telegram_bot_token: '123456789:SECRET_TOKEN_SAMPLE_VALUE',
       telegram_om_chat_id: '-10011223344',
+      finding_reminder_minutes: '15',
     }),
   });
   assert.equal(savedSettings.status, 200);
   assert.equal(savedSettings.data.settings.telegram_bot_token, undefined);
+  assert.equal(savedSettings.data.settings.finding_reminder_minutes, '15');
   assert.equal(savedSettings.data.telegramStatus.tokenConfigured, true);
   assert.ok(savedSettings.data.telegramStatus.maskedToken.includes('123456'));
 
-  console.log('ALL 9 END-TO-END FLOWCHART & TELEGRAM CHECKS PASSED!');
+  console.log('ALL 10 END-TO-END FLOWCHART & TELEGRAM CHECKS PASSED!');
 } finally {
   serverProc.kill('SIGTERM');
   fs.rmSync(tmpDataDir, { recursive: true, force: true });

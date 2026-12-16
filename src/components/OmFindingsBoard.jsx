@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowUpRight,
+  BellRing,
   CheckCircle2,
   ClipboardCheck,
   MapPin,
@@ -21,11 +22,37 @@ export default function OmFindingsBoard({ findings, onRefresh, role }) {
   const [notes, setNotes] = useState('');
   const [escalatedTo, setEscalatedTo] = useState('Tim Power & Genset Regional');
   const [submitting, setSubmitting] = useState(false);
+  const [reminding, setReminding] = useState(false);
+  const [remindFeedback, setRemindFeedback] = useState('');
   const [error, setError] = useState('');
   const [zoomPhoto, setZoomPhoto] = useState(null);
 
   const filtered = findings.filter((f) => statusFilter === 'ALL' || f.status === statusFilter);
   const selected = filtered.find((f) => f.id === selectedId) || filtered[0] || null;
+
+  const handleManualRemind = async () => {
+    if (!selected) return;
+    setError('');
+    setRemindFeedback('');
+    setReminding(true);
+    try {
+      const res = await fetch(`/api/findings/${selected.id}/remind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || 'Gagal mengirim reminder Telegram');
+        return;
+      }
+      setRemindFeedback(`Reminder #${data.reminderCount} terkirim ke Bot Telegram Tim OM & Korlap.`);
+      setTimeout(() => setRemindFeedback(''), 5000);
+      await onRefresh();
+    } finally {
+      setReminding(false);
+    }
+  };
 
   const runAction = async (action) => {
     if (!selected) return;
@@ -111,6 +138,7 @@ export default function OmFindingsBoard({ findings, onRefresh, role }) {
                 onClick={() => {
                   setSelectedId(f.id);
                   setError('');
+                  setRemindFeedback('');
                 }}
                 className={`w-full rounded-2xl border p-4 text-left transition ${
                   selected?.id === f.id
@@ -136,11 +164,18 @@ export default function OmFindingsBoard({ findings, onRefresh, role }) {
 
                 <div className="mt-2 text-sm font-bold text-slate-900">{f.title}</div>
                 <div className="mt-1 line-clamp-2 text-xs text-slate-600">{f.description}</div>
-                <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                   <span className="font-medium text-slate-600">
                     {f.sto_code} • {f.reported_by}
                   </span>
-                  <span>{formatWib(f.reported_at)}</span>
+                  <div className="flex items-center gap-2">
+                    {f.status !== 'DITUTUP' && (
+                      <span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 border border-amber-200">
+                        Rem: {f.reminder_count || 0}x
+                      </span>
+                    )}
+                    <span>{formatWib(f.reported_at)}</span>
+                  </div>
                 </div>
               </button>
             ))
@@ -163,6 +198,11 @@ export default function OmFindingsBoard({ findings, onRefresh, role }) {
                     <span className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${statusPill(selected.status)}`}>
                       {selected.status === 'DITUTUP' ? 'TEMUAN DITUTUP' : selected.status.replace('_', ' ')}
                     </span>
+                    {selected.status !== 'DITUTUP' && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                        <BellRing className="h-3 w-3" /> Reminder: {selected.reminder_count || 0}x
+                      </span>
+                    )}
                   </div>
                   <h3 className="mt-2.5 text-lg font-extrabold text-slate-900">{selected.title}</h3>
                   <p className="mt-1 text-xs text-slate-500">
@@ -170,7 +210,23 @@ export default function OmFindingsBoard({ findings, onRefresh, role }) {
                     <strong className="uppercase">{selected.urgency}</strong>
                   </p>
                 </div>
+                {selected.status !== 'DITUTUP' && (
+                  <button
+                    type="button"
+                    disabled={reminding || submitting}
+                    onClick={handleManualRemind}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    <BellRing className="h-3.5 w-3.5" />
+                    {reminding ? 'Mengirim...' : 'Kirim Reminder Telegram'}
+                  </button>
+                )}
               </div>
+              {remindFeedback && (
+                <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+                  {remindFeedback}
+                </div>
+              )}
 
               {/* 4-Stage Pipeline */}
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">

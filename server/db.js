@@ -101,13 +101,15 @@ export function initSchema() {
       escalation_notes TEXT,
       closed_by TEXT,
       closed_at TEXT,
-      resolution_notes TEXT
+      resolution_notes TEXT,
+      reminder_count INTEGER NOT NULL DEFAULT 0,
+      last_reminder_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS telegram_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       recipient_role TEXT NOT NULL CHECK(recipient_role IN ('TIM_OM', 'KORLAP')),
-      event_type TEXT NOT NULL CHECK(event_type IN ('ANOMALI_PATROLI', 'LAPOR_DARURAT', 'SLOT_TERLEWAT', 'REMINDER_SLA', 'UPDATE_OM')),
+      event_type TEXT NOT NULL CHECK(event_type IN ('ANOMALI_PATROLI', 'LAPOR_DARURAT', 'SLOT_TERLEWAT', 'REMINDER_SLA', 'REMINDER_TEMUAN', 'UPDATE_OM')),
       sto_id INTEGER REFERENCES stos(id) ON DELETE SET NULL,
       slot_id INTEGER REFERENCES patrol_slots(id) ON DELETE SET NULL,
       finding_id INTEGER REFERENCES findings(id) ON DELETE SET NULL,
@@ -138,6 +140,43 @@ export function initSchema() {
       value TEXT NOT NULL
     );
   `);
+
+  // Idempotent migrations for existing local SQLite databases
+  const findingCols = db.prepare('PRAGMA table_info(findings)').all().map((c) => c.name);
+  if (!findingCols.includes('reminder_count')) {
+    db.exec('ALTER TABLE findings ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!findingCols.includes('last_reminder_at')) {
+    db.exec('ALTER TABLE findings ADD COLUMN last_reminder_at TEXT;');
+  }
+
+  const tgMeta = db
+    .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'telegram_logs'")
+    .get();
+  if (tgMeta?.sql && !tgMeta.sql.includes('REMINDER_TEMUAN')) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      CREATE TABLE telegram_logs_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        recipient_role TEXT NOT NULL CHECK(recipient_role IN ('TIM_OM', 'KORLAP')),
+        event_type TEXT NOT NULL CHECK(event_type IN ('ANOMALI_PATROLI', 'LAPOR_DARURAT', 'SLOT_TERLEWAT', 'REMINDER_SLA', 'REMINDER_TEMUAN', 'UPDATE_OM')),
+        sto_id INTEGER REFERENCES stos(id) ON DELETE SET NULL,
+        slot_id INTEGER REFERENCES patrol_slots(id) ON DELETE SET NULL,
+        finding_id INTEGER REFERENCES findings(id) ON DELETE SET NULL,
+        message_text TEXT NOT NULL,
+        photos_json TEXT NOT NULL DEFAULT '[]',
+        delivery_mode TEXT NOT NULL,
+        delivery_status TEXT NOT NULL,
+        telegram_response TEXT DEFAULT '',
+        created_at TEXT NOT NULL
+      );
+      INSERT INTO telegram_logs_new (id, recipient_role, event_type, sto_id, slot_id, finding_id, message_text, photos_json, delivery_mode, delivery_status, telegram_response, created_at)
+      SELECT id, recipient_role, event_type, sto_id, slot_id, finding_id, message_text, photos_json, delivery_mode, delivery_status, telegram_response, created_at FROM telegram_logs;
+      DROP TABLE telegram_logs;
+      ALTER TABLE telegram_logs_new RENAME TO telegram_logs;
+      PRAGMA foreign_keys = ON;
+    `);
+  }
 }
 
 export function ensureDefaultPointsForSto(stoId) {
@@ -169,6 +208,7 @@ export function seedInitialData() {
   upsertSetting.run('sla_minutes', '60');
   upsertSetting.run('reminder_1_minutes', '30');
   upsertSetting.run('reminder_2_minutes', '50');
+  upsertSetting.run('finding_reminder_minutes', '30');
   upsertSetting.run('gsheet_spreadsheet_id', '1XZ6-ZmWA70TGZa0vfUxoJVRGDE7zq1dhDkDz_C016z4');
   upsertSetting.run(
     'gsheet_webhook_url',

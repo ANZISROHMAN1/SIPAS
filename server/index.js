@@ -7,6 +7,7 @@ import { IS_VERCEL, UPLOADS_DIR, ensureDirectories, validateGpsReading, saveBase
 import {
   dispatchTelegramNotification,
   getPublicTelegramStatus,
+  getTelegramConfig,
   getTelegramDiagnostics,
   handleTelegramUpdate,
   pollTelegramUpdatesOnce,
@@ -123,6 +124,84 @@ export async function sweepSlaAndReminders() {
           `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
           `Sisa waktu SLA: ±${remaining} menit.`,
       });
+    }
+  }
+
+  await sweepOpenFindingReminders();
+}
+
+/** Dispatch a periodic or manual Telegram reminder for an unclosed OM finding. */
+async function sendFindingReminderNotification(finding, { reason = 'AUTO_SLA' } = {}) {
+  const nowIso = new Date().toISOString();
+  const nextCount = (finding.reminder_count || 0) + 1;
+  db.prepare(`UPDATE findings SET reminder_count = ?, last_reminder_at = ? WHERE id = ?`).run(
+    nextCount,
+    nowIso,
+    finding.id
+  );
+
+  const openMinutes = Math.max(1, Math.round((Date.now() - new Date(finding.reported_at).getTime()) / 60000));
+  const photos = JSON.parse(finding.photos_json || '[]');
+  const triggerLabel = reason === 'MANUAL' ? 'MANUAL TIM / KORLAP' : `OTOMATIS #${nextCount}`;
+  const messageText =
+    `⏰ *REMINDER TEMUAN BELUM DITUTUP (${triggerLabel})*\n` +
+    `Kode: ${finding.code}\n` +
+    `STO: ${finding.sto_code} (${finding.sto_name})\n` +
+    `Status Saat Ini: ${finding.status.replace(/_/g, ' ')} • Urgensi: ${(finding.urgency || 'normal').toUpperCase()}\n` +
+    `Pelapor: ${finding.reported_by}\n` +
+    `Durasi Terbuka: ±${openMinutes} menit (sejak ${formatWibTime(finding.reported_at)})\n` +
+    `Judul: ${finding.title}\n` +
+    `Detail: ${finding.description}\n` +
+    `Mohon segera tindak lanjut & tutup temuan di menu Tindak Lanjut OM.`;
+
+  const omRes = await dispatchTelegramNotification({
+    recipientRole: 'TIM_OM',
+    eventType: 'REMINDER_TEMUAN',
+    stoId: finding.sto_id,
+    slotId: finding.slot_id || null,
+    findingId: finding.id,
+    photos: nextCount === 1 ? photos : [],
+    messageText,
+  });
+
+  const cfg = getTelegramConfig();
+  let korlapRes = null;
+  if (!cfg.korlapChatId || cfg.korlapChatId !== cfg.omChatId) {
+    korlapRes = await dispatchTelegramNotification({
+      recipientRole: 'KORLAP',
+      eventType: 'REMINDER_TEMUAN',
+      stoId: finding.sto_id,
+      slotId: finding.slot_id || null,
+      findingId: finding.id,
+      messageText,
+    });
+  }
+
+  return {
+    reminderCount: nextCount,
+    lastReminderAt: nowIso,
+    telegramResults: [omRes, korlapRes].filter(Boolean),
+  };
+}
+
+async function sweepOpenFindingReminders() {
+  const intervalMins = getSettingNumber('finding_reminder_minutes', 30);
+  const nowMs = Date.now();
+  const openFindings = db
+    .prepare(
+      `SELECT f.*, s.code AS sto_code, s.name AS sto_name, s.korlap_name
+       FROM findings f
+       JOIN stos s ON s.id = f.sto_id
+       WHERE f.status IN ('LAPORAN_OM', 'VERIFIKASI', 'ESKALASI')`
+    )
+    .all();
+
+  for (const f of openFindings) {
+    if ((f.reminder_count || 0) >= 24) continue;
+    const anchorIso = f.last_reminder_at || f.reported_at;
+    const elapsedMins = (nowMs - new Date(anchorIso).getTime()) / 60000;
+    if (elapsedMins >= intervalMins) {
+      await sendFindingReminderNotification(f, { reason: 'AUTO_SLA' });
     }
   }
 }
@@ -721,6 +800,16 @@ app.post('/api/slots/:id/submit', async (req, res) => {
     const findingId = Number(fInfo.lastInsertRowid);
     createdFinding = db.prepare('SELECT * FROM findings WHERE id = ?').get(findingId);
 
+    const anomalyMsg =
+      `🚨 *ANOMALI PATROLI STO — BOT TELEGRAM TIM OM*\n` +
+      `Kode Temuan: ${code}\n` +
+      `STO: ${sto.code} (${sto.name})\n` +
+      `Slot: ${slot.slot_label}\n` +
+      `Petugas: ${officer_name.trim()}\n` +
+      `Waktu: ${formatWibTime(nowIso)}\n` +
+      `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
+      `Ringkasan Temuan:\n- ${anomalies.join('\n- ')}`;
+
     telegramResult = await dispatchTelegramNotification({
       recipientRole: 'TIM_OM',
       eventType: 'ANOMALI_PATROLI',
@@ -728,16 +817,20 @@ app.post('/api/slots/:id/submit', async (req, res) => {
       slotId,
       findingId,
       photos: savedPhotosForFinding,
-      messageText:
-        `🚨 *ANOMALI PATROLI STO — BOT TELEGRAM TIM OM*\n` +
-        `Kode Temuan: ${code}\n` +
-        `STO: ${sto.code} (${sto.name})\n` +
-        `Slot: ${slot.slot_label}\n` +
-        `Petugas: ${officer_name.trim()}\n` +
-        `Waktu: ${formatWibTime(nowIso)}\n` +
-        `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
-        `Ringkasan Temuan:\n- ${anomalies.join('\n- ')}`,
+      messageText: anomalyMsg,
     });
+
+    const cfg = getTelegramConfig();
+    if (cfg.korlapChatId && cfg.korlapChatId !== cfg.omChatId) {
+      await dispatchTelegramNotification({
+        recipientRole: 'KORLAP',
+        eventType: 'ANOMALI_PATROLI',
+        stoId: sto.id,
+        slotId,
+        findingId,
+        messageText: anomalyMsg,
+      });
+    }
   }
 
   await flushOrQueueSheetSync();
@@ -817,27 +910,61 @@ app.post('/api/emergency', async (req, res) => {
     );
 
   const findingId = Number(info.lastInsertRowid);
+  const emergencyMsg =
+    `🆘 *LAPOR DARURAT STO (KAPAN SAJA) — TIM OM*\n` +
+    `Kode: ${code}\n` +
+    `STO: ${sto.code} (${sto.name})\n` +
+    `Urgensi: ${urgency.toUpperCase()}\n` +
+    `Pelapor: ${reported_by.trim()}\n` +
+    `Waktu: ${formatWibTime(nowIso)}\n` +
+    `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
+    `Judul: ${title.trim()}\n` +
+    `Detail: ${description.trim()}`;
+
   const telegramResult = await dispatchTelegramNotification({
     recipientRole: 'TIM_OM',
     eventType: 'LAPOR_DARURAT',
     stoId: sto.id,
     findingId,
     photos,
-    messageText:
-      `🆘 *LAPOR DARURAT STO (KAPAN SAJA) — TIM OM*\n` +
-      `Kode: ${code}\n` +
-      `STO: ${sto.code} (${sto.name})\n` +
-      `Urgensi: ${urgency.toUpperCase()}\n` +
-      `Pelapor: ${reported_by.trim()}\n` +
-      `Waktu: ${formatWibTime(nowIso)}\n` +
-      `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
-      `Judul: ${title.trim()}\n` +
-      `Detail: ${description.trim()}`,
+    messageText: emergencyMsg,
   });
+
+  const cfg = getTelegramConfig();
+  if (cfg.korlapChatId && cfg.korlapChatId !== cfg.omChatId) {
+    await dispatchTelegramNotification({
+      recipientRole: 'KORLAP',
+      eventType: 'LAPOR_DARURAT',
+      stoId: sto.id,
+      findingId,
+      messageText: emergencyMsg,
+    });
+  }
 
   const finding = db.prepare('SELECT * FROM findings WHERE id = ?').get(findingId);
   await flushOrQueueSheetSync();
   res.status(201).json({ finding: { ...finding, photos }, telegramResult });
+});
+
+app.post('/api/findings/:id/remind', async (req, res) => {
+  const id = Number(req.params.id);
+  const finding = db
+    .prepare('SELECT f.*, s.code AS sto_code, s.name AS sto_name, s.korlap_name FROM findings f JOIN stos s ON s.id = f.sto_id WHERE f.id = ?')
+    .get(id);
+  if (!finding) return res.status(404).json({ error: 'Temuan tidak ditemukan' });
+  if (finding.status === 'DITUTUP') {
+    return res.status(400).json({ error: 'Temuan sudah ditutup, tidak memerlukan reminder.' });
+  }
+
+  const reason = req.body?.simulate ? 'AUTO_SLA' : 'MANUAL';
+  const result = await sendFindingReminderNotification(finding, { reason });
+  const updated = db.prepare('SELECT * FROM findings WHERE id = ?').get(id);
+  await flushOrQueueSheetSync();
+  res.json({
+    ok: true,
+    finding: { ...updated, photos: JSON.parse(updated.photos_json || '[]') },
+    ...result,
+  });
 });
 
 app.post('/api/findings/:id/action', async (req, res) => {

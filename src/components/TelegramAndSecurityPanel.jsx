@@ -22,6 +22,9 @@ export default function TelegramAndSecurityPanel({
   const [botToken, setBotToken] = useState('');
   const [omChatId, setOmChatId] = useState(settings?.telegram_om_chat_id || '');
   const [korlapChatId, setKorlapChatId] = useState(settings?.telegram_korlap_chat_id || '');
+  const [findingReminderMins, setFindingReminderMins] = useState(
+    settings?.finding_reminder_minutes || '30'
+  );
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -31,9 +34,11 @@ export default function TelegramAndSecurityPanel({
   useEffect(() => {
     setOmChatId(settings?.telegram_om_chat_id || telegramStatus?.omChatId || '');
     setKorlapChatId(settings?.telegram_korlap_chat_id || telegramStatus?.korlapChatId || '');
+    setFindingReminderMins(settings?.finding_reminder_minutes || '30');
   }, [
     settings?.telegram_om_chat_id,
     settings?.telegram_korlap_chat_id,
+    settings?.finding_reminder_minutes,
     telegramStatus?.omChatId,
     telegramStatus?.korlapChatId,
   ]);
@@ -54,6 +59,7 @@ export default function TelegramAndSecurityPanel({
             telegram_bot_token: botToken.trim(),
             telegram_om_chat_id: omChatId.trim(),
             telegram_korlap_chat_id: korlapChatId.trim(),
+            finding_reminder_minutes: String(Math.max(1, Number(findingReminderMins) || 30)),
           }),
         });
         const data = await res.json();
@@ -78,6 +84,7 @@ export default function TelegramAndSecurityPanel({
           body: JSON.stringify({
             telegram_om_chat_id: omChatId.trim(),
             telegram_korlap_chat_id: korlapChatId.trim(),
+            finding_reminder_minutes: String(Math.max(1, Number(findingReminderMins) || 30)),
           }),
         });
         setFeedback({ ok: true, text: 'Pengaturan tersimpan (mode simulator lokal).' });
@@ -354,6 +361,23 @@ export default function TelegramAndSecurityPanel({
                 className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold text-slate-600">
+              Interval Reminder Temuan Belum Ditutup (menit)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={1440}
+              value={findingReminderMins}
+              onChange={(e) => setFindingReminderMins(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+            />
+            <p className="mt-1 text-[10px] text-slate-500">
+              Otomatis mengirim pengingat ulang ke Tim OM &amp; Korlap selama tiket anomali/darurat belum ditutup.
+            </p>
           </div>
 
           {diagnostics?.webhookInfo?.last_error_message && (
