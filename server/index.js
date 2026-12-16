@@ -4,7 +4,15 @@ import express from 'express';
 import cors from 'cors';
 import { db, initSchema, seedInitialData, ensureDefaultPointsForSto } from './db.js';
 import { IS_VERCEL, UPLOADS_DIR, ensureDirectories, validateGpsReading, saveBase64Photo, formatWibTime } from './utils.js';
-import { dispatchTelegramNotification } from './telegram.js';
+import {
+  dispatchTelegramNotification,
+  getPublicTelegramStatus,
+  getTelegramDiagnostics,
+  handleTelegramUpdate,
+  pollTelegramUpdatesOnce,
+  sendTelegramTestMessage,
+  setupTelegramBot,
+} from './telegram.js';
 import {
   syncAllToGoogleSheet,
   pullMasterFromGoogleSheet,
@@ -119,6 +127,26 @@ export async function sweepSlaAndReminders() {
   }
 }
 
+function getRequestOrigin(req) {
+  const protoHeader = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').split(',')[0].trim();
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  return hostHeader ? `${protoHeader}://${hostHeader}` : '';
+}
+
+function buildSanitizedSettingsResponse() {
+  const rows = db.prepare('SELECT key, value FROM settings').all();
+  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  const telegramStatus = getPublicTelegramStatus();
+  delete map.telegram_bot_token;
+  if (!map.telegram_om_chat_id && telegramStatus.omChatId) {
+    map.telegram_om_chat_id = telegramStatus.omChatId;
+  }
+  if (!map.telegram_korlap_chat_id && telegramStatus.korlapChatId) {
+    map.telegram_korlap_chat_id = telegramStatus.korlapChatId;
+  }
+  return { settings: map, telegramStatus };
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'SIPAS — Sistem Patroli STO', time: new Date().toISOString() });
 });
@@ -174,8 +202,7 @@ app.get('/api/dashboard', async (_req, res) => {
     )
     .all();
 
-  const settingsRows = db.prepare('SELECT key, value FROM settings').all();
-  const settings = Object.fromEntries(settingsRows.map((r) => [r.key, r.value]));
+  const { settings, telegramStatus } = buildSanitizedSettingsResponse();
 
   res.json({
     serverTime: new Date().toISOString(),
@@ -186,6 +213,7 @@ app.get('/api/dashboard', async (_req, res) => {
     telegramLogs,
     securityLogs,
     settings,
+    telegramStatus,
   });
 });
 
@@ -914,18 +942,92 @@ app.post('/api/gsheets/test-webhook', async (req, res) => {
   }
 });
 
-app.put('/api/settings', (req, res) => {
-  const entries = Object.entries(req.body || {});
-  const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-  for (const [k, v] of entries) {
+// --- Telegram Webhook, Setup & Test Endpoints ---
+app.get('/api/telegram/webhook', (_req, res) => {
+  res.json({ ok: true, service: 'SIPAS Telegram Bot Webhook' });
+});
+
+app.post('/api/telegram/webhook', async (req, res) => {
+  const expectedSecret = (process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+  if (expectedSecret && req.headers['x-telegram-bot-api-secret-token'] !== expectedSecret) {
+    return res.status(401).json({ ok: false, error: 'Secret token webhook tidak cocok' });
+  }
+  try {
+    await sweepSlaAndReminders().catch(() => {});
+    const result = await handleTelegramUpdate(req.body, {
+      dryRun: Boolean(req.body?.dryRun),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(200).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/telegram/status', async (_req, res) => {
+  try {
+    const diagnostics = await getTelegramDiagnostics();
+    res.json(diagnostics);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+function saveSettingsEntries(body = {}) {
+  const upsert = db.prepare(
+    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+  );
+  if (body.clear_telegram_token === true) {
+    upsert.run('telegram_bot_token', '');
+    upsert.run('telegram_bot_username', '');
+  }
+  for (const [k, v] of Object.entries(body)) {
+    if (k === 'clear_telegram_token') continue;
+    if (k === 'telegram_bot_token') {
+      const trimmed = String(v ?? '').trim();
+      if (trimmed) {
+        upsert.run(k, trimmed);
+      }
+      continue;
+    }
     if (k === 'gsheet_spreadsheet_id') {
       upsert.run(k, extractSpreadsheetId(v));
     } else {
       upsert.run(k, String(v ?? ''));
     }
   }
-  const rows = db.prepare('SELECT key, value FROM settings').all();
-  res.json({ settings: Object.fromEntries(rows.map((r) => [r.key, r.value])) });
+}
+
+app.post('/api/telegram/setup', async (req, res) => {
+  try {
+    saveSettingsEntries(req.body || {});
+    const setup = await setupTelegramBot({ origin: getRequestOrigin(req) });
+    const diagnostics = await getTelegramDiagnostics();
+    res.json({
+      ok: true,
+      setup,
+      diagnostics,
+      ...buildSanitizedSettingsResponse(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/telegram/test', async (req, res) => {
+  try {
+    if (req.body?.telegram_om_chat_id !== undefined || req.body?.telegram_korlap_chat_id !== undefined || req.body?.telegram_bot_token) {
+      saveSettingsEntries(req.body);
+    }
+    const result = await sendTelegramTestMessage({ target: req.body?.target || 'BOTH' });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/settings', (req, res) => {
+  saveSettingsEntries(req.body || {});
+  res.json(buildSanitizedSettingsResponse());
 });
 
 if (!IS_VERCEL && process.env.SIPAS_NO_LISTEN !== '1') {
@@ -948,8 +1050,16 @@ if (!IS_VERCEL && process.env.SIPAS_NO_LISTEN !== '1') {
     sweepSlaAndReminders().catch((err) => console.error('SLA sweep error:', err));
   }, 15000);
 
+  const telegramPollInterval =
+    process.env.SIPAS_DISABLE_TELEGRAM_POLL === '1'
+      ? null
+      : setInterval(() => {
+          pollTelegramUpdatesOnce().catch(() => {});
+        }, 3000);
+
   process.on('SIGTERM', () => {
     clearInterval(interval);
+    if (telegramPollInterval) clearInterval(telegramPollInterval);
     server.close();
   });
 }

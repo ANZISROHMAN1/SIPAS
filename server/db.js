@@ -163,6 +163,7 @@ export function seedInitialData() {
   // Start completely clean from zero: only ensure default system settings exist.
   const upsertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
   upsertSetting.run('telegram_bot_token', '');
+  upsertSetting.run('telegram_bot_username', '');
   upsertSetting.run('telegram_om_chat_id', '');
   upsertSetting.run('telegram_korlap_chat_id', '');
   upsertSetting.run('sla_minutes', '60');

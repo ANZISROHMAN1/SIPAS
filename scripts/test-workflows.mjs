@@ -13,7 +13,13 @@ const SAMPLE_PHOTO =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 const serverProc = spawn('node', ['server/index.js'], {
-  env: { ...process.env, PORT: String(port), SIPAS_DATA_DIR: tmpDataDir, SIPAS_DISABLE_GSHEET_SYNC: '1' },
+  env: {
+    ...process.env,
+    PORT: String(port),
+    SIPAS_DATA_DIR: tmpDataDir,
+    SIPAS_DISABLE_GSHEET_SYNC: '1',
+    SIPAS_DISABLE_TELEGRAM_POLL: '1',
+  },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 serverProc.stdout.on('data', (d) => process.stdout.write(`[srv] ${d}`));
@@ -271,7 +277,82 @@ try {
   });
   assert.equal(closed.data.finding.status, 'DITUTUP');
 
-  console.log('ALL 8 END-TO-END FLOWCHART CHECKS PASSED!');
+  console.log('9. Telegram Bot Interactive Commands (/start, /id, /status, /sto) & Secret Redaction...');
+  const webhookHealth = await api('/api/telegram/webhook');
+  assert.equal(webhookHealth.status, 200);
+  assert.equal(webhookHealth.data.ok, true);
+
+  const startCmd = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      message: {
+        chat: { id: 987654321, type: 'private' },
+        from: { first_name: 'Anzis' },
+        text: '/start',
+      },
+    }),
+  });
+  assert.equal(startCmd.status, 200);
+  assert.equal(startCmd.data.handled, true);
+  assert.ok(startCmd.data.replyText.includes('987654321'));
+  assert.ok(startCmd.data.replyText.includes('/status'));
+
+  const statusCmd = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      message: {
+        chat: { id: -10011223344, type: 'supergroup', title: 'Tim OM SIPAS' },
+        from: { first_name: 'Budi' },
+        text: '/status@sipas_bot',
+      },
+    }),
+  });
+  assert.equal(statusCmd.status, 200);
+  assert.equal(statusCmd.data.handled, true);
+  assert.ok(statusCmd.data.replyText.includes('Master STO Terdaftar: <b>2</b>'));
+
+  const stoCmd = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      message: {
+        chat: { id: -10011223344, type: 'supergroup', title: 'Tim OM SIPAS' },
+        text: '/sto',
+      },
+    }),
+  });
+  assert.equal(stoCmd.status, 200);
+  assert.ok(stoCmd.data.replyText.includes('STO-KBY'));
+  assert.ok(stoCmd.data.replyText.includes('STO-DPK'));
+
+  const groupChatter = await api('/api/telegram/webhook', {
+    method: 'POST',
+    body: JSON.stringify({
+      dryRun: true,
+      message: {
+        chat: { id: -10011223344, type: 'supergroup', title: 'Tim OM SIPAS' },
+        text: 'Halo tim sudah selesai cek',
+      },
+    }),
+  });
+  assert.equal(groupChatter.status, 200);
+  assert.equal(groupChatter.data.handled, false);
+
+  const savedSettings = await api('/api/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      telegram_bot_token: '123456789:SECRET_TOKEN_SAMPLE_VALUE',
+      telegram_om_chat_id: '-10011223344',
+    }),
+  });
+  assert.equal(savedSettings.status, 200);
+  assert.equal(savedSettings.data.settings.telegram_bot_token, undefined);
+  assert.equal(savedSettings.data.telegramStatus.tokenConfigured, true);
+  assert.ok(savedSettings.data.telegramStatus.maskedToken.includes('123456'));
+
+  console.log('ALL 9 END-TO-END FLOWCHART & TELEGRAM CHECKS PASSED!');
 } finally {
   serverProc.kill('SIGTERM');
   fs.rmSync(tmpDataDir, { recursive: true, force: true });
