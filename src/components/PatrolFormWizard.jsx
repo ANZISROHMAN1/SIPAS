@@ -194,6 +194,16 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
     return list;
   }, [points, groundingState, solarHarian, solarBulanan, slot?.has_monthly_tank]);
 
+  const anomalyGroundingPoints = useMemo(
+    () => points.filter((pt) => groundingState[pt.id]?.status === 'tidak_ada'),
+    [points, groundingState]
+  );
+
+  const missingNotePoints = useMemo(
+    () => anomalyGroundingPoints.filter((pt) => !(groundingState[pt.id]?.notes || '').trim()),
+    [anomalyGroundingPoints, groundingState]
+  );
+
   const handleSubmit = async () => {
     setSubmitError('');
     if (!gps || gpsStatus.state !== 'verified') {
@@ -204,6 +214,12 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
     if (!allGroundingCaptured) {
       setSubmitError('Semua titik grounding STO wajib memiliki foto kamera real-time.');
       setCurrentStep(2);
+      return;
+    }
+    if (missingNotePoints.length > 0) {
+      setSubmitError(
+        `Catatan anomali wajib diisi untuk: ${missingNotePoints.map((p) => p.name).join(', ')}`
+      );
       return;
     }
     if (!solarHarian.photoDataUrl || (slot.has_monthly_tank && !solarBulanan.photoDataUrl)) {
@@ -740,8 +756,17 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                                 ? 'Wajib jelaskan kondisi anomali untuk Tim OM...'
                                 : 'Catatan pemeriksaan (opsional)...'
                             }
-                            className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                            className={`w-full rounded-xl border px-3 py-2 text-xs focus:outline-none ${
+                              state.status === 'tidak_ada' && !state.notes.trim()
+                                ? 'border-red-400 bg-red-50/40 ring-1 ring-red-200 focus:border-red-500'
+                                : 'border-slate-300 bg-white focus:border-sky-500'
+                            }`}
                           />
+                          {state.status === 'tidak_ada' && !state.notes.trim() && (
+                            <p className="text-[11px] font-semibold text-red-600">
+                              * Catatan anomali wajib diisi sebelum submit.
+                            </p>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1026,6 +1051,60 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                 <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-xs text-emerald-900">
                   <div className="font-bold">Cabang Flowchart: Ada Anomali = TIDAK</div>
                   <p className="mt-1">Semua pemeriksaan normal. Slot akan disimpan sebagai <strong>Slot Hijau</strong>.</p>
+                </div>
+              )}
+
+              {anomalyGroundingPoints.length > 0 && !isClosed && (
+                <div
+                  className={`space-y-2.5 rounded-2xl border p-4 text-xs ${
+                    missingNotePoints.length > 0
+                      ? 'border-red-300 bg-red-50/70'
+                      : 'border-emerald-200 bg-emerald-50/40'
+                  }`}
+                >
+                  <div
+                    className={`font-bold ${
+                      missingNotePoints.length > 0 ? 'text-red-900' : 'text-emerald-900'
+                    }`}
+                  >
+                    {missingNotePoints.length > 0
+                      ? `Lengkapi Keterangan Anomali Wajib (${missingNotePoints.length} titik belum diisi):`
+                      : 'Keterangan Anomali Grounding Lengkap ✓'}
+                  </div>
+                  <p className="text-[11px] text-slate-700">
+                    Setiap titik yang dipilih <strong>Tidak Ada / Anomali</strong> wajib memiliki keterangan kondisi
+                    sebelum dikirim ke Tim OM.
+                  </p>
+                  <div className="space-y-2">
+                    {anomalyGroundingPoints.map((pt) => {
+                      const noteVal = groundingState[pt.id]?.notes || '';
+                      const isEmpty = !noteVal.trim();
+                      return (
+                        <div key={pt.id}>
+                          <label className="block text-[11px] font-bold text-slate-800">
+                            {pt.name} ({pt.type.toUpperCase()}) <span className="text-red-600">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={noteVal}
+                            onChange={(e) => {
+                              setSubmitError('');
+                              setGroundingState((p) => ({
+                                ...p,
+                                [pt.id]: { ...p[pt.id], notes: e.target.value },
+                              }));
+                            }}
+                            placeholder={`Jelaskan kondisi anomali pada ${pt.name}...`}
+                            className={`mt-1 w-full rounded-xl border bg-white px-3 py-2 text-xs focus:outline-none ${
+                              isEmpty
+                                ? 'border-red-400 ring-1 ring-red-200 focus:border-red-500'
+                                : 'border-emerald-300 focus:border-sky-500'
+                            }`}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
