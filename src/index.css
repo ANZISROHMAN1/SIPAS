@@ -10,6 +10,15 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  button,
+  a,
+  select,
+  input,
+  textarea,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }

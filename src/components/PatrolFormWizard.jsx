@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -19,12 +19,22 @@ import { createSimulatedFakeGps, createSimulatedValidGps, requestBrowserGps } fr
 import { getRemainingInfo } from '../utils/format';
 import { SHIFT_OPTIONS } from '../utils/shifts';
 
-export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSubmitted }) {
-  const [loading, setLoading] = useState(true);
-  const [slot, setSlot] = useState(null);
-  const [updatingShift, setUpdatingShift] = useState(false);
-  const [points, setPoints] = useState([]);
-  const [officerName, setOfficerName] = useState(officerDefault || '');
+export default function PatrolFormWizard({
+  slotId,
+  initialSlot = null,
+  initialPoints = [],
+  officerDefault,
+  onSlotUpdated,
+  onBack,
+  onSubmitted,
+}) {
+  const hasInitial = Boolean(initialSlot && Number(initialSlot.id) === Number(slotId));
+  const [loading, setLoading] = useState(!hasInitial);
+  const [slot, setSlot] = useState(hasInitial ? initialSlot : null);
+  const [points, setPoints] = useState(hasInitial ? initialPoints : []);
+  const [officerName, setOfficerName] = useState(
+    officerDefault || (hasInitial ? initialSlot?.officer_name : '') || ''
+  );
   const [currentStep, setCurrentStep] = useState(1);
 
   // Step 1: GPS state
@@ -33,7 +43,16 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
   const [gpsStatus, setGpsStatus] = useState({ state: 'idle', message: '', distanceMeters: null });
 
   // Step 2: Grounding items keyed by point.id
-  const [groundingState, setGroundingState] = useState({});
+  const [groundingState, setGroundingState] = useState(() => {
+    const init = {};
+    for (const pt of hasInitial ? initialPoints : []) {
+      init[pt.id] = { status: 'ada', notes: '', photoDataUrl: '', captured_at: '' };
+    }
+    return init;
+  });
+  const shiftSeqRef = useRef(0);
+  const pendingShiftLabelRef = useRef(null);
+  const persistedShiftLabelRef = useRef(hasInitial ? initialSlot?.slot_label || '' : '');
   const [showAddPoint, setShowAddPoint] = useState(false);
   const [newPointType, setNewPointType] = useState('IGB');
   const [newPointRoom, setNewPointRoom] = useState('');
@@ -60,11 +79,20 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
   }, []);
 
   const loadSlot = async () => {
-    setLoading(true);
+    if (!hasInitial) setLoading(true);
     try {
       const res = await fetch(`/api/slots/${slotId}`);
       const data = await res.json();
-      setSlot(data.slot);
+      if (data.slot) {
+        persistedShiftLabelRef.current = data.slot.slot_label;
+        setSlot((prev) => {
+          const pendingLabel = pendingShiftLabelRef.current;
+          if (pendingLabel && prev && Number(prev.id) === Number(data.slot.id)) {
+            return { ...data.slot, slot_label: pendingLabel };
+          }
+          return data.slot;
+        });
+      }
       setPoints(data.points || []);
       setOfficerName((prev) => prev || data.slot?.officer_name || 'Petugas Lapangan');
       setGroundingState((prev) => {
@@ -82,12 +110,19 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
   };
 
   useEffect(() => {
+    pendingShiftLabelRef.current = null;
     if (slotId) loadSlot();
   }, [slotId]);
 
   const handleSelectShift = async (newLabel) => {
     if (!slot || slot.status !== 'OPEN' || slot.slot_label === newLabel) return;
-    setUpdatingShift(true);
+    const seq = ++shiftSeqRef.current;
+    const fallbackLabel = persistedShiftLabelRef.current || slot.slot_label;
+    pendingShiftLabelRef.current = newLabel;
+    setSubmitError('');
+    setSlot((prev) => (prev ? { ...prev, slot_label: newLabel } : prev));
+    onSlotUpdated?.({ id: slot.id, slot_label: newLabel });
+
     try {
       const res = await fetch(`/api/slots/${slotId}`, {
         method: 'PATCH',
@@ -95,11 +130,21 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
         body: JSON.stringify({ slot_label: newLabel }),
       });
       const data = await res.json();
+      if (seq !== shiftSeqRef.current) return;
+      pendingShiftLabelRef.current = null;
       if (res.ok && data.slot) {
+        persistedShiftLabelRef.current = data.slot.slot_label;
         setSlot(data.slot);
+        onSlotUpdated?.(data.slot);
+      } else {
+        setSlot((prev) => (prev ? { ...prev, slot_label: fallbackLabel } : prev));
+        onSlotUpdated?.({ id: slot.id, slot_label: fallbackLabel });
       }
-    } finally {
-      setUpdatingShift(false);
+    } catch {
+      if (seq !== shiftSeqRef.current) return;
+      pendingShiftLabelRef.current = null;
+      setSlot((prev) => (prev ? { ...prev, slot_label: fallbackLabel } : prev));
+      onSlotUpdated?.({ id: slot.id, slot_label: fallbackLabel });
     }
   };
 
@@ -411,9 +456,8 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
                     <button
                       key={opt.label}
                       type="button"
-                      disabled={updatingShift}
                       onClick={() => handleSelectShift(opt.label)}
-                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                      className={`cursor-pointer rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition active:scale-[0.97] ${
                         isActive
                           ? 'bg-sky-600 text-white shadow-2xs'
                           : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50'

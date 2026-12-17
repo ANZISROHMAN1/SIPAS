@@ -360,7 +360,7 @@ app.post('/api/stos', async (req, res) => {
     ensureDefaultPointsForSto(stoId);
     const sto = db.prepare('SELECT * FROM stos WHERE id = ?').get(stoId);
     const points = db.prepare('SELECT * FROM sto_points WHERE sto_id = ?').all(stoId);
-    await flushOrQueueSheetSync();
+    await flushOrQueueSheetSync(['Master_STO', 'Titik_Referensi']);
     res.status(201).json({ sto, points });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -400,7 +400,7 @@ app.patch('/api/stos/:id', async (req, res) => {
   );
 
   const updated = db.prepare('SELECT * FROM stos WHERE id = ?').get(stoId);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Master_STO']);
   res.json({ sto: updated });
 });
 
@@ -435,7 +435,7 @@ app.post('/api/stos/:id/points', async (req, res) => {
     .run(stoId, type, label, location_room.trim(), created_by, now);
 
   const point = db.prepare('SELECT * FROM sto_points WHERE id = ?').get(Number(info.lastInsertRowid));
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Titik_Referensi']);
   res.status(201).json({ point });
 });
 
@@ -447,7 +447,7 @@ app.delete('/api/points/:id', async (req, res) => {
     return res.status(400).json({ error: 'Titik default 1 per tipe tidak dapat dihapus' });
   }
   db.prepare('DELETE FROM sto_points WHERE id = ?').run(id);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Titik_Referensi']);
   res.json({ ok: true });
 });
 
@@ -521,7 +521,7 @@ app.post('/api/slots/start-shift', async (req, res) => {
     }
   }
 
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Patrol_Slots']);
   res.status(201).json({ createdSlotIds: created });
 });
 
@@ -545,7 +545,7 @@ app.patch('/api/slots/:id', async (req, res) => {
        WHERE ps.id = ?`
     )
     .get(slotId);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Patrol_Slots']);
   res.json({ ok: true, slot: updated });
 });
 
@@ -598,7 +598,7 @@ app.post('/api/slots/:id/validate-gps', async (req, res) => {
   );
 
   if (!check.valid) {
-    await flushOrQueueSheetSync();
+    await flushOrQueueSheetSync(['Log_Keamanan']);
     return res.status(422).json({
       valid: false,
       distanceMeters: check.distanceMeters,
@@ -607,7 +607,7 @@ app.post('/api/slots/:id/validate-gps', async (req, res) => {
     });
   }
 
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Log_Keamanan']);
   res.json({
     valid: true,
     distanceMeters: check.distanceMeters,
@@ -643,7 +643,7 @@ app.post('/api/slots/:id/simulate-sla', async (req, res) => {
 
   await sweepSlaAndReminders();
   const updated = db.prepare('SELECT * FROM patrol_slots WHERE id = ?').get(slotId);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Patrol_Slots', 'Log_Telegram']);
   res.json({ slot: updated });
 });
 
@@ -886,7 +886,7 @@ app.post('/api/slots/:id/submit', async (req, res) => {
     }
   }
 
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Patrol_Slots', 'Detail_Patroli', 'Temuan_OM', 'Log_Telegram']);
   res.json({
     ok: true,
     slotStatus: finalStatus,
@@ -996,7 +996,7 @@ app.post('/api/emergency', async (req, res) => {
   }
 
   const finding = db.prepare('SELECT * FROM findings WHERE id = ?').get(findingId);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Temuan_OM', 'Log_Telegram']);
   res.status(201).json({ finding: { ...finding, photos }, telegramResult });
 });
 
@@ -1013,7 +1013,7 @@ app.post('/api/findings/:id/remind', async (req, res) => {
   const reason = req.body?.simulate ? 'AUTO_SLA' : 'MANUAL';
   const result = await sendFindingReminderNotification(finding, { reason });
   const updated = db.prepare('SELECT * FROM findings WHERE id = ?').get(id);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Temuan_OM', 'Log_Telegram']);
   res.json({
     ok: true,
     finding: { ...updated, photos: JSON.parse(updated.photos_json || '[]') },
@@ -1067,7 +1067,7 @@ app.post('/api/findings/:id/action', async (req, res) => {
   });
 
   const updated = db.prepare('SELECT * FROM findings WHERE id = ?').get(id);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Temuan_OM', 'Log_Telegram']);
   res.json({ finding: { ...updated, photos: JSON.parse(updated.photos_json || '[]') } });
 });
 
@@ -1142,7 +1142,7 @@ app.post('/api/telegram/webhook', async (req, res) => {
     });
     if (result.subscriberChanged && !req.body?.dryRun) {
       await ensureHydratedFromGoogleSheet().catch(() => {});
-      await flushOrQueueSheetSync().catch(() => {});
+      await flushOrQueueSheetSync(['Bot_Subscribers']).catch(() => {});
     }
     res.json({ ok: true, ...result });
   } catch (err) {
@@ -1164,14 +1164,14 @@ app.patch('/api/telegram/subscribers/:id', async (req, res) => {
     new Date().toISOString(),
     id
   );
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Bot_Subscribers']);
   res.json({ subscriber: db.prepare('SELECT * FROM bot_subscribers WHERE id = ?').get(id) });
 });
 
 app.delete('/api/telegram/subscribers/:id', async (req, res) => {
   const id = Number(req.params.id);
   db.prepare('DELETE FROM bot_subscribers WHERE id = ?').run(id);
-  await flushOrQueueSheetSync();
+  await flushOrQueueSheetSync(['Bot_Subscribers']);
   res.json({ ok: true });
 });
 
@@ -1179,7 +1179,7 @@ app.post('/api/telegram/broadcast-summary', async (_req, res) => {
   try {
     await sweepSlaAndReminders().catch(() => {});
     const result = await broadcastLiveSummaryToTelegram();
-    await flushOrQueueSheetSync();
+    await flushOrQueueSheetSync(['Log_Telegram']);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err.message });

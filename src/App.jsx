@@ -406,7 +406,18 @@ export default function App() {
             ) : activeTab === 'form' && activeSlotId ? (
               <PatrolFormWizard
                 slotId={activeSlotId}
+                initialSlot={data.slots.find((s) => s.id === activeSlotId) || null}
+                initialPoints={(() => {
+                  const currentSlot = data.slots.find((s) => s.id === activeSlotId);
+                  return currentSlot ? data.points.filter((p) => p.sto_id === currentSlot.sto_id) : [];
+                })()}
                 officerDefault={role === 'Petugas Lapangan' ? '' : role}
+                onSlotUpdated={(updatedSlot) => {
+                  setData((prev) => ({
+                    ...prev,
+                    slots: prev.slots.map((s) => (s.id === updatedSlot.id ? { ...s, ...updatedSlot } : s)),
+                  }));
+                }}
                 onBack={() => {
                   setActiveTab('dashboard');
                   fetchDashboard();

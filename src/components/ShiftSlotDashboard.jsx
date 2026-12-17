@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -34,7 +34,8 @@ export default function ShiftSlotDashboard({
   const [selectedStoId, setSelectedStoId] = useState('ALL');
   const [selectedShiftLabel, setSelectedShiftLabel] = useState('AUTO');
   const [startingShift, setStartingShift] = useState(false);
-  const [updatingShiftId, setUpdatingShiftId] = useState(null);
+  const [optimisticShifts, setOptimisticShifts] = useState({});
+  const shiftSeqRef = useRef({});
   const [simulatingId, setSimulatingId] = useState(null);
   const [nowMs, setNowMs] = useState(Date.now());
 
@@ -71,18 +72,46 @@ export default function ShiftSlotDashboard({
   };
 
   const handleChangeSlotShift = async (slotId, slotLabel) => {
-    setUpdatingShiftId(slotId);
+    const currentSlot = slots.find((s) => s.id === slotId);
+    if (!currentSlot || currentSlot.status !== 'OPEN') return;
+    const displayed = optimisticShifts[slotId] ?? currentSlot.slot_label;
+    if (displayed === slotLabel) return;
+
+    const seq = (shiftSeqRef.current[slotId] || 0) + 1;
+    shiftSeqRef.current[slotId] = seq;
+    setOptimisticShifts((prev) => ({ ...prev, [slotId]: slotLabel }));
+
     try {
       const res = await fetch(`/api/slots/${slotId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ slot_label: slotLabel }),
       });
-      if (res.ok) {
-        await onRefresh();
+      if (seq !== shiftSeqRef.current[slotId]) return;
+      if (!res.ok) {
+        setOptimisticShifts((prev) => {
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+        return;
       }
-    } finally {
-      setUpdatingShiftId(null);
+      await onRefresh();
+      if (seq === shiftSeqRef.current[slotId]) {
+        setOptimisticShifts((prev) => {
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+      }
+    } catch {
+      if (seq === shiftSeqRef.current[slotId]) {
+        setOptimisticShifts((prev) => {
+          const next = { ...prev };
+          delete next[slotId];
+          return next;
+        });
+      }
     }
   };
 
@@ -185,7 +214,7 @@ export default function ShiftSlotDashboard({
               <button
                 type="button"
                 onClick={() => setSelectedShiftLabel('AUTO')}
-                className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
+                className={`cursor-pointer rounded-lg px-2 py-1 text-[10px] font-bold transition active:scale-[0.97] ${
                   selectedShiftLabel === 'AUTO'
                     ? 'bg-white text-sky-800 shadow-2xs'
                     : 'border border-white/25 bg-white/10 text-white hover:bg-white/20'
@@ -198,7 +227,7 @@ export default function ShiftSlotDashboard({
                   key={opt.label}
                   type="button"
                   onClick={() => setSelectedShiftLabel(opt.label)}
-                  className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
+                  className={`cursor-pointer rounded-lg px-2 py-1 text-[10px] font-bold transition active:scale-[0.97] ${
                     selectedShiftLabel === opt.label
                       ? 'bg-amber-300 text-slate-950 shadow-2xs'
                       : 'border border-white/25 bg-white/10 text-white hover:bg-white/20'
@@ -390,19 +419,18 @@ export default function ShiftSlotDashboard({
                       <h3 className="mt-3 text-base font-bold text-slate-900">
                         {slot.sto_name}
                       </h3>
-                      <div className="text-xs font-medium text-slate-600">{slot.slot_label}</div>
+                      <div className="text-xs font-medium text-slate-600">{optimisticShifts[slot.id] ?? slot.slot_label}</div>
                       {slot.status === 'OPEN' && (
                         <div className="mt-1.5 flex flex-wrap items-center gap-1">
                           <span className="text-[10px] font-semibold text-slate-400">Ubah Shift:</span>
                           {SHIFT_OPTIONS.map((opt) => {
-                            const active = slot.slot_label === opt.label;
+                            const active = (optimisticShifts[slot.id] ?? slot.slot_label) === opt.label;
                             return (
                               <button
                                 key={opt.label}
                                 type="button"
-                                disabled={updatingShiftId === slot.id}
                                 onClick={() => handleChangeSlotShift(slot.id, opt.label)}
-                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                                className={`cursor-pointer rounded-md px-2 py-1 text-[10px] font-bold transition active:scale-[0.97] ${
                                   active
                                     ? 'bg-sky-600 text-white'
                                     : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-sky-50 hover:text-sky-700'

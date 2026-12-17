@@ -441,14 +441,37 @@ export async function testAppsScriptWebhook(urlInput, spreadsheetIdInput) {
   return parseJsonOrExplainAppsScriptError(text);
 }
 
-export async function syncAllToGoogleSheet() {
+function getVercelWaitUntil() {
+  try {
+    const reqCtx = globalThis[Symbol.for('@vercel/request-context')];
+    const ctx = typeof reqCtx?.get === 'function' ? reqCtx.get() : null;
+    return typeof ctx?.waitUntil === 'function' ? ctx.waitUntil.bind(ctx) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function syncAllToGoogleSheet(tableNames = null) {
   if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') {
     return { ok: true, mode: 'SKIPPED_IN_TEST' };
   }
   const settings = getSettings();
   const spreadsheetId = extractSpreadsheetId(settings.gsheet_spreadsheet_id);
   const webhookUrl = (settings.gsheet_webhook_url || '').trim();
-  const tables = buildSnapshotTables();
+  const allTables = buildSnapshotTables();
+  const targetNames =
+    Array.isArray(tableNames) && tableNames.length > 0
+      ? [...new Set(tableNames)].filter((name) =>
+          Object.prototype.hasOwnProperty.call(allTables, name)
+        )
+      : Object.keys(allTables);
+  const tables = {};
+  for (const name of targetNames) {
+    tables[name] = allTables[name];
+  }
+  if (Object.keys(tables).length === 0) {
+    return { ok: true, mode: 'NO_TARGET_TABLES', spreadsheetId, synced: [] };
+  }
   const nowIso = new Date().toISOString();
 
   // Mode 1: Apps Script Web App URL (standalone anywhere, even without Antigravity)
@@ -492,27 +515,47 @@ export async function syncAllToGoogleSheet() {
 }
 
 let syncTimer = null;
-export function queueSheetSync() {
+let pendingAllTables = false;
+const pendingTableNames = new Set();
+
+export function queueSheetSync(tableNames = null) {
   if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') return;
+  if (Array.isArray(tableNames) && tableNames.length > 0) {
+    if (!pendingAllTables) {
+      for (const name of tableNames) pendingTableNames.add(name);
+    }
+  } else {
+    pendingAllTables = true;
+    pendingTableNames.clear();
+  }
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
-    syncAllToGoogleSheet().catch((err) => {
+    const tablesToSync = pendingAllTables ? null : [...pendingTableNames];
+    pendingAllTables = false;
+    pendingTableNames.clear();
+    syncTimer = null;
+    syncAllToGoogleSheet(tablesToSync).catch((err) => {
       console.warn('Background Google Sheet sync note:', err.message);
     });
   }, 600);
 }
 
-export async function flushOrQueueSheetSync() {
+export async function flushOrQueueSheetSync(tableNames = null) {
   if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') return;
   if (IS_VERCEL) {
-    try {
-      await syncAllToGoogleSheet();
-    } catch (err) {
-      console.warn('Vercel Google Sheet sync warning:', err.message);
+    const runSync = () =>
+      syncAllToGoogleSheet(tableNames).catch((err) => {
+        console.warn('Vercel Google Sheet sync warning:', err.message);
+      });
+    const waitUntil = getVercelWaitUntil();
+    if (waitUntil) {
+      waitUntil(runSync());
+      return;
     }
+    await runSync();
     return;
   }
-  queueSheetSync();
+  queueSheetSync(tableNames);
 }
 
 let hydrationDone = false;
