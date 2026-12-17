@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Bot,
   Check,
+  Copy,
   Megaphone,
   Radio,
   Send,
@@ -32,8 +33,25 @@ export default function TelegramAndSecurityPanel({
   const [testing, setTesting] = useState(false);
   const [checking, setChecking] = useState(false);
   const [broadcasting, setBroadcasting] = useState(false);
+  const [runningSweep, setRunningSweep] = useState(false);
+  const [cleaningLogs, setCleaningLogs] = useState(false);
+  const [copiedScript, setCopiedScript] = useState(false);
+  const [logFilter, setLogFilter] = useState('ALL');
   const [feedback, setFeedback] = useState(null); // { ok, text }
   const [diagnostics, setDiagnostics] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/telegram/status')
+      .then((r) => r.json())
+      .then((data) => {
+        if (active && data && !data.error) setDiagnostics(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     setOmChatId(settings?.telegram_om_chat_id || telegramStatus?.omChatId || '');
@@ -210,6 +228,78 @@ export default function TelegramAndSecurityPanel({
     }
   };
 
+  const handleRunSweepNow = async () => {
+    setRunningSweep(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/cron/run-reminders', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal memeriksa SLA & reminder.');
+      const changedCount = Array.isArray(data.changedTables) ? data.changedTables.length : 0;
+      setFeedback({
+        ok: true,
+        text:
+          changedCount > 0
+            ? 'Pengecekan SLA & reminder selesai dijalankan dan disinkronkan ke Google Sheet.'
+            : 'Semua slot & temuan saat ini belum jatuh tempo reminder.',
+      });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({ ok: false, text: err.message });
+    } finally {
+      setRunningSweep(false);
+    }
+  };
+
+  const handleCleanupLogs = async () => {
+    setCleaningLogs(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/telegram/logs?mode=non_live', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Gagal membersihkan log.');
+      setFeedback({
+        ok: true,
+        text: `${data.deleted || 0} log lama (SIMULATED / FAILED) dibersihkan dari riwayat & Google Sheet.`,
+      });
+      await onRefresh();
+    } catch (err) {
+      setFeedback({ ok: false, text: err.message });
+    } finally {
+      setCleaningLogs(false);
+    }
+  };
+
+  const handleCopyLatestAppsScript = async () => {
+    try {
+      const res = await fetch('/api/gsheets/apps-script');
+      const data = await res.json();
+      if (!data?.code) return;
+      await navigator.clipboard.writeText(data.code);
+      setCopiedScript(true);
+      setTimeout(() => setCopiedScript(false), 2500);
+    } catch (err) {
+      setFeedback({ ok: false, text: err.message });
+    }
+  };
+
+  const filteredLogs = telegramLogs.filter((log) => {
+    if (logFilter === 'ALL') return true;
+    if (logFilter === 'SENT') return log.delivery_mode === 'TELEGRAM_API' && log.delivery_status === 'SENT';
+    if (logFilter === 'FAILED') return log.delivery_status === 'FAILED';
+    if (logFilter === 'SIMULATED') return log.delivery_mode === 'SIMULATED';
+    return true;
+  });
+
+  const bridge = diagnostics?.appsScriptBridge;
+  const bridgeNeedsAttention = Boolean(
+    bridge?.configured &&
+      (!bridge.reachable ||
+        bridge.bridgeVersion !== 'v3' ||
+        bridge.urlFetchAuthorized === false ||
+        !bridge.triggerActive)
+  );
+
   const handleToggleSubscriber = async (sub) => {
     await fetch(`/api/telegram/subscribers/${sub.id}`, {
       method: 'PATCH',
@@ -243,34 +333,89 @@ export default function TelegramAndSecurityPanel({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleBroadcastSummary}
-              disabled={broadcasting}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50"
-            >
-              <Megaphone className="h-3.5 w-3.5" />
-              {broadcasting ? 'Mengirim...' : 'Kirim Ringkasan Live'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRunSweepNow}
+                disabled={runningSweep}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Activity className="h-3.5 w-3.5 text-sky-600" />
+                {runningSweep ? 'Mengecek...' : 'Cek Reminder'}
+              </button>
+              <button
+                type="button"
+                onClick={handleBroadcastSummary}
+                disabled={broadcasting}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                <Megaphone className="h-3.5 w-3.5" />
+                {broadcasting ? 'Mengirim...' : 'Kirim Ringkasan Live'}
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1 text-[11px] font-bold">
+              {[
+                { key: 'ALL', label: `Semua (${telegramLogs.length})` },
+                {
+                  key: 'SENT',
+                  label: `Terkirim (${
+                    telegramLogs.filter((l) => l.delivery_mode === 'TELEGRAM_API' && l.delivery_status === 'SENT').length
+                  })`,
+                },
+                { key: 'FAILED', label: `Gagal (${telegramLogs.filter((l) => l.delivery_status === 'FAILED').length})` },
+                {
+                  key: 'SIMULATED',
+                  label: `Simulasi (${telegramLogs.filter((l) => l.delivery_mode === 'SIMULATED').length})`,
+                },
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setLogFilter(t.key)}
+                  className={`rounded-lg px-2.5 py-1 transition ${
+                    logFilter === t.key ? 'bg-sky-600 text-white shadow-2xs' : 'text-slate-600 hover:bg-white'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {telegramLogs.some((l) => l.delivery_mode === 'SIMULATED' || l.delivery_status === 'FAILED') && (
+              <button
+                type="button"
+                onClick={handleCleanupLogs}
+                disabled={cleaningLogs}
+                className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-bold text-red-700 hover:bg-red-100 disabled:opacity-50"
+              >
+                <Trash2 className="h-3 w-3" />
+                {cleaningLogs ? 'Membersihkan...' : 'Bersihkan Log Simulasi/Gagal'}
+              </button>
+            )}
           </div>
 
           <div className="mt-4 space-y-3.5">
-            {telegramLogs.length === 0 ? (
+            {filteredLogs.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
-                Belum ada riwayat notifikasi Telegram. Kirim pesan tes atau jalankan patroli/Lapor Darurat.
+                Belum ada riwayat notifikasi pada filter ini.
               </div>
             ) : (
-              telegramLogs.map((log) => (
+              filteredLogs.map((log) => (
                 <div
                   key={log.id}
                   className={`rounded-2xl border p-4 text-xs ${
-                    log.recipient_role === 'KORLAP'
-                      ? 'border-amber-200 bg-amber-50/40'
-                      : 'border-sky-200 bg-sky-50/30'
+                    log.delivery_status === 'FAILED'
+                      ? 'border-red-300 bg-red-50/45'
+                      : log.recipient_role === 'KORLAP'
+                        ? 'border-amber-200 bg-amber-50/40'
+                        : 'border-sky-200 bg-sky-50/30'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span
                         className={`rounded-lg px-2.5 py-0.5 text-[10px] font-extrabold ${
                           log.recipient_role === 'KORLAP'
@@ -286,6 +431,21 @@ export default function TelegramAndSecurityPanel({
                           {log.sto_code}
                         </span>
                       )}
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                          log.delivery_status === 'FAILED'
+                            ? 'bg-red-100 text-red-700'
+                            : log.delivery_mode === 'SIMULATED'
+                              ? 'bg-slate-200 text-slate-700'
+                              : 'bg-emerald-100 text-emerald-800'
+                        }`}
+                      >
+                        {log.delivery_status === 'FAILED'
+                          ? 'GAGAL'
+                          : log.delivery_mode === 'SIMULATED'
+                            ? 'SIMULASI'
+                            : 'TERKIRIM'}
+                      </span>
                     </div>
                     <span className="text-[11px] text-slate-500">{formatWib(log.created_at)}</span>
                   </div>
@@ -307,7 +467,9 @@ export default function TelegramAndSecurityPanel({
 
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                     <span>Mode: {log.delivery_mode} ({log.delivery_status})</span>
-                    <span>{log.telegram_response}</span>
+                    <span className={log.delivery_status === 'FAILED' ? 'font-medium text-red-700' : ''}>
+                      {log.telegram_response}
+                    </span>
                   </div>
                 </div>
               ))
@@ -343,6 +505,84 @@ export default function TelegramAndSecurityPanel({
                 : 'Simulator Lokal'}
             </span>
           </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div
+              className={`rounded-xl border px-3 py-2 text-[11px] ${
+                tokenConfigured
+                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              <div className="font-extrabold">1. Webhook Vercel → Telegram</div>
+              <div className="mt-0.5 text-[10px]">
+                {tokenConfigured
+                  ? diagnostics?.webhookInfo?.url
+                    ? 'Aktif (perintah /start & submit real-time)'
+                    : 'Token aktif — siap simpan/set webhook'
+                  : 'Mode simulator lokal'}
+              </div>
+            </div>
+
+            <div
+              className={`rounded-xl border px-3 py-2 text-[11px] ${
+                !bridge?.configured
+                  ? 'border-slate-200 bg-slate-50 text-slate-700'
+                  : bridgeNeedsAttention
+                    ? 'border-red-200 bg-red-50 text-red-900'
+                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+              }`}
+            >
+              <div className="font-extrabold">2. Apps Script 24/7 (Google Sheet)</div>
+              <div className="mt-0.5 text-[10px]">
+                {!bridge
+                  ? 'Memeriksa status bridge...'
+                  : !bridge.configured
+                    ? 'Webhook Google Sheet belum dipasang'
+                    : !bridge.reachable
+                      ? `Gagal terhubung (${bridge.lastBridgeError || 'offline'})`
+                      : bridge.urlFetchAuthorized === false
+                        ? 'Perlu 1x Run otorisasi UrlFetchApp'
+                        : bridge.bridgeVersion !== 'v3'
+                          ? 'Perlu update ke Code.gs v3 + Run 1x'
+                          : !bridge.triggerActive
+                            ? 'Trigger 5 menit belum aktif'
+                            : 'Aktif & berizin penuh ✓'}
+              </div>
+            </div>
+          </div>
+
+          {bridgeNeedsAttention && (
+            <div className="space-y-2 rounded-2xl border border-red-200 bg-red-50/90 p-3 text-[11px] text-red-950">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 font-bold text-red-800">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+                  <span>Perlu 1x Otorisasi di Google Apps Script agar Reminder 24/7 Tidak Error</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyLatestAppsScript}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-red-700 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-red-800"
+                >
+                  {copiedScript ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                  {copiedScript ? 'Tersalin v3!' : 'Salin Code.gs v3'}
+                </button>
+              </div>
+              <ol className="list-decimal space-y-0.5 pl-4 text-[10px] leading-relaxed text-red-900">
+                <li>
+                  Klik <strong>Salin Code.gs v3</strong> → buka Google Spreadsheet SIPAS →{' '}
+                  <strong>Extensions → Apps Script</strong> → tempel &amp; simpan.
+                </li>
+                <li>
+                  Di toolbar atas editor, pilih fungsi <code>otorisasiDanAktifkan247</code> lalu klik{' '}
+                  <strong>Run → Review permissions → Allow</strong> (wajib 1x agar izin <code>UrlFetchApp</code> aktif).
+                </li>
+                <li>
+                  Klik <strong>Deploy → Manage deployments → ikon Edit → New version → Deploy</strong>.
+                </li>
+              </ol>
+            </div>
+          )}
 
           {telegramStatus?.isVercel && !telegramStatus?.hasEnvToken && (
             <div className="flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900">

@@ -23,6 +23,7 @@ export default function ShiftSlotDashboard({
   slots,
   findings,
   telegramLogs = [],
+  settings = {},
   onOpenSlot,
   onOpenOm,
   onOpenTelegram,
@@ -34,10 +35,13 @@ export default function ShiftSlotDashboard({
   const [selectedStoId, setSelectedStoId] = useState('ALL');
   const [selectedShiftLabel, setSelectedShiftLabel] = useState('AUTO');
   const [startingShift, setStartingShift] = useState(false);
+  const [togglingAuto, setTogglingAuto] = useState(false);
+  const [shiftNotice, setShiftNotice] = useState('');
   const [optimisticShifts, setOptimisticShifts] = useState({});
   const shiftSeqRef = useRef({});
   const [simulatingId, setSimulatingId] = useState(null);
   const [nowMs, setNowMs] = useState(Date.now());
+  const autoOpenEnabled = settings?.auto_open_shifts === '1' || settings?.auto_open_shifts === 'true';
 
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
@@ -53,10 +57,32 @@ export default function ShiftSlotDashboard({
   const closedDenominator = completedOnTime + missedCount;
   const slaRate = closedDenominator > 0 ? Math.round((completedOnTime / closedDenominator) * 100) : 100;
 
+  const handleToggleAutoShift = async () => {
+    setTogglingAuto(true);
+    setShiftNotice('');
+    try {
+      const nextVal = autoOpenEnabled ? '0' : '1';
+      await fetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_open_shifts: nextVal }),
+      });
+      setShiftNotice(
+        nextVal === '1'
+          ? 'Jadwal otomatis aktif: sistem membuka slot shift 07.00 / 15.00 / 23.00 WIB sesuai jamnya.'
+          : 'Jadwal otomatis dimatikan (buka shift manual).'
+      );
+      await onRefresh();
+    } finally {
+      setTogglingAuto(false);
+    }
+  };
+
   const handleStartShift = async (mode) => {
     setStartingShift(true);
+    setShiftNotice('');
     try {
-      await fetch('/api/slots/start-shift', {
+      const res = await fetch('/api/slots/start-shift', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -65,6 +91,20 @@ export default function ShiftSlotDashboard({
           ...(mode === 'single' && selectedShiftLabel !== 'AUTO' ? { slot_label: selectedShiftLabel } : {}),
         }),
       });
+      const data = await res.json();
+      const createdCount = Array.isArray(data.createdSlotIds) ? data.createdSlotIds.length : 0;
+      const skippedCount = Array.isArray(data.skippedDuplicates) ? data.skippedDuplicates.length : 0;
+      if (createdCount > 0 && skippedCount > 0) {
+        setShiftNotice(`${createdCount} slot baru dibuka/dijadwalkan, ${skippedCount} slot sudah aktif (tidak didobel).`);
+      } else if (createdCount > 0) {
+        setShiftNotice(
+          mode === 'full_day'
+            ? `${createdCount} slot jadwal harian (07.00 / 15.00 / 23.00) disiapkan.`
+            : `${createdCount} slot patroli aktif dibuka (SLA 1 jam).`
+        );
+      } else if (skippedCount > 0) {
+        setShiftNotice('Slot untuk jam shift tersebut sudah berstatus OPEN hari ini (tidak dibuat duplikat).');
+      }
       await onRefresh();
     } finally {
       setStartingShift(false);
@@ -251,10 +291,31 @@ export default function ShiftSlotDashboard({
                 disabled={startingShift || stos.length === 0}
                 onClick={() => handleStartShift('full_day')}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 shadow-xs transition hover:bg-amber-300 disabled:opacity-50"
+                title="Jadwalkan seluruh shift hari ini (07.00, 15.00, 23.00 WIB sesuai waktunya)"
               >
-                <PlusCircle className="h-3.5 w-3.5" /> Shift Penuh
+                <PlusCircle className="h-3.5 w-3.5" /> Jadwal 3 Shift
               </button>
             </div>
+            <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] text-sky-50">
+              <span>Auto-Shift Harian (07/15/23):</span>
+              <button
+                type="button"
+                disabled={togglingAuto}
+                onClick={handleToggleAutoShift}
+                className={`cursor-pointer rounded-full px-2.5 py-0.5 font-extrabold transition ${
+                  autoOpenEnabled
+                    ? 'bg-emerald-400 text-slate-950 shadow-2xs'
+                    : 'border border-white/30 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                {autoOpenEnabled ? 'Otomatis Aktif' : 'Manual'}
+              </button>
+            </div>
+            {shiftNotice && (
+              <div className="rounded-xl border border-white/25 bg-sky-950/35 px-2.5 py-1.5 text-[10px] font-medium text-white">
+                {shiftNotice}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -381,12 +442,23 @@ export default function ShiftSlotDashboard({
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
               {filteredSlots.map((slot) => {
-                const rem = getRemainingInfo(slot.deadline_at, nowMs);
+                const rem = getRemainingInfo(slot.deadline_at, nowMs, slot.opened_at);
                 const totalMs = 60 * 60000;
                 const leftMs = Math.max(0, new Date(slot.deadline_at).getTime() - nowMs);
                 const pct =
-                  slot.status === 'OPEN' ? Math.min(100, Math.max(4, Math.round((leftMs / totalMs) * 100))) : 100;
-                const meta = statusMeta(slot.status);
+                  slot.status === 'OPEN'
+                    ? rem.scheduled
+                      ? 100
+                      : Math.min(100, Math.max(4, Math.round((leftMs / totalMs) * 100)))
+                    : 100;
+                const meta =
+                  slot.status === 'OPEN' && rem.scheduled
+                    ? {
+                        pill: 'bg-indigo-50 text-indigo-700 ring-indigo-200',
+                        border: 'border-indigo-200/80 hover:border-indigo-300',
+                        label: 'TERJADWAL',
+                      }
+                    : statusMeta(slot.status);
 
                 return (
                   <div
@@ -448,11 +520,20 @@ export default function ShiftSlotDashboard({
                       </div>
 
                       {slot.status === 'OPEN' && (
-                        <div className="mt-4 rounded-xl border border-slate-100 bg-slate-50/80 p-3">
+                        <div
+                          className={`mt-4 rounded-xl border p-3 ${
+                            rem.scheduled
+                              ? 'border-indigo-100 bg-indigo-50/60'
+                              : 'border-slate-100 bg-slate-50/80'
+                          }`}
+                        >
                           <div className="flex items-center justify-between text-xs">
                             <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700">
-                              <Clock className="h-3.5 w-3.5 text-sky-600" />
-                              Sisa SLA: <span className="font-mono font-bold text-slate-900 tabular-nums">{rem.text}</span>
+                              <Clock className={`h-3.5 w-3.5 ${rem.scheduled ? 'text-indigo-600' : 'text-sky-600'}`} />
+                              {rem.scheduled ? 'Jadwal:' : 'Sisa SLA:'}{' '}
+                              <span className="font-mono font-bold text-slate-900 tabular-nums">
+                                {rem.scheduled ? `${rem.text} (${rem.countdownText})` : rem.text}
+                              </span>
                             </span>
                             <span
                               className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${slot.reminder_count >= 2
@@ -467,12 +548,15 @@ export default function ShiftSlotDashboard({
                           </div>
                           <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200">
                             <div
-                              className={`h-full rounded-full transition-all ${rem.minutesLeft <= 15
-                                ? 'bg-red-500'
-                                : rem.minutesLeft <= 30
-                                  ? 'bg-amber-500'
-                                  : 'bg-gradient-to-r from-sky-500 to-cyan-400'
-                                }`}
+                              className={`h-full rounded-full transition-all ${
+                                rem.scheduled
+                                  ? 'bg-indigo-400'
+                                  : rem.minutesLeft <= 15
+                                    ? 'bg-red-500'
+                                    : rem.minutesLeft <= 30
+                                      ? 'bg-amber-500'
+                                      : 'bg-gradient-to-r from-sky-500 to-cyan-400'
+                              }`}
                               style={{ width: `${pct}%` }}
                             />
                           </div>

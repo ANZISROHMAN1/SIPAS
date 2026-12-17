@@ -61,6 +61,20 @@ export default function App() {
     }
   }, []);
 
+  const syncAllData = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const res = await fetch('/api/sync', { method: 'POST' });
+      const json = await res.json();
+      if (res.ok && json.stos) {
+        setData(json);
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
   useEffect(() => {
     fetchDashboard();
     const poll = setInterval(fetchDashboard, 15000);
@@ -328,9 +342,9 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={fetchDashboard}
+                  onClick={syncAllData}
                   className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 active:bg-slate-100"
-                  title="Refresh data"
+                  title="Sinkronkan 2 arah dengan Google Sheet"
                 >
                   <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin text-sky-600' : ''}`} />
                 </button>
@@ -386,7 +400,7 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={fetchDashboard}
+                  onClick={syncAllData}
                   className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 lg:inline-flex"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-sky-600' : ''}`} />
@@ -452,6 +466,7 @@ export default function App() {
                 slots={data.slots}
                 findings={data.findings}
                 telegramLogs={data.telegramLogs}
+                settings={data.settings}
                 role={role}
                 onOpenSlot={handleOpenSlot}
                 onOpenOm={() => setActiveTab('om')}

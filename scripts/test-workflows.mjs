@@ -62,6 +62,8 @@ try {
   assert.ok(scriptRes.data.code.includes('function doGet(e)'));
   assert.ok(scriptRes.data.code.includes('pullAll'));
   assert.ok(scriptRes.data.code.includes('jalankanReminderOtomatis'));
+  assert.ok(scriptRes.data.code.includes('otorisasiDanAktifkan247'));
+  assert.ok(scriptRes.data.code.includes('probeBridgeCapabilities_'));
   assert.ok(scriptRes.data.code.includes('saveTelegramConfig'));
 
   console.log('2. Clean Slate Check (0 data) + Create STO & Open Initial Slots...');
@@ -474,15 +476,58 @@ try {
       telegram_bot_token: '123456789:SECRET_TOKEN_SAMPLE_VALUE',
       telegram_om_chat_id: '-10011223344, 6874834483',
       finding_reminder_minutes: '15',
+      auto_open_shifts: '1',
     }),
   });
   assert.equal(savedSettings.status, 200);
   assert.equal(savedSettings.data.settings.telegram_bot_token, undefined);
   assert.equal(savedSettings.data.settings.finding_reminder_minutes, '15');
+  assert.equal(savedSettings.data.settings.auto_open_shifts, '1');
   assert.equal(savedSettings.data.telegramStatus.tokenConfigured, true);
   assert.ok(savedSettings.data.telegramStatus.maskedToken.includes('123456'));
 
-  console.log('ALL 10 END-TO-END FLOWCHART & TELEGRAM CHECKS PASSED!');
+  console.log('11. Systematic Checks: No-Duplicate Shifts, Sync API, Cron Sweep & Log Cleanup...');
+  const dupSingle = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ sto_id: stoDpk.id, mode: 'single', slot_label: 'Shift Malam (23:00)' }),
+  });
+  assert.equal(dupSingle.status, 201);
+  assert.equal(dupSingle.data.createdSlotIds.length, 0);
+  assert.equal(dupSingle.data.skippedDuplicates.length, 1);
+
+  const dupFullDay1 = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ sto_id: stoKby.id, mode: 'full_day' }),
+  });
+  assert.equal(dupFullDay1.status, 201);
+  assert.ok(dupFullDay1.data.skippedDuplicates.length >= 2);
+
+  const dupFullDay2 = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ sto_id: stoKby.id, mode: 'full_day' }),
+  });
+  assert.equal(dupFullDay2.status, 201);
+  assert.equal(dupFullDay2.data.createdSlotIds.length, 0);
+  assert.equal(dupFullDay2.data.skippedDuplicates.length, 3);
+
+  const cronRes = await api('/api/cron/run-reminders', { method: 'POST' });
+  assert.equal(cronRes.status, 200);
+  assert.equal(cronRes.data.ok, true);
+
+  const syncRes = await api('/api/sync', { method: 'POST' });
+  assert.equal(syncRes.status, 200);
+  assert.ok(Array.isArray(syncRes.data.slots));
+
+  const statusWithBridge = await api('/api/telegram/status');
+  assert.equal(statusWithBridge.status, 200);
+  assert.ok(statusWithBridge.data.appsScriptBridge);
+
+  const cleanLogs = await api('/api/telegram/logs?mode=non_live', { method: 'DELETE' });
+  assert.equal(cleanLogs.status, 200);
+  assert.equal(cleanLogs.data.ok, true);
+  assert.ok(cleanLogs.data.deleted >= 1);
+
+  console.log('ALL 11 END-TO-END SYSTEMATIC FLOWCHART & TELEGRAM CHECKS PASSED!');
 } finally {
   serverProc.kill('SIGTERM');
   fs.rmSync(tmpDataDir, { recursive: true, force: true });

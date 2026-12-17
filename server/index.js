@@ -25,6 +25,7 @@ import {
   ensureHydratedFromGoogleSheet,
   extractSpreadsheetId,
   testAppsScriptWebhook,
+  checkAppsScriptBridgeStatus,
   getAppsScriptSource,
   syncTelegramConfigToAppsScript,
 } from './gsheetsSync.js';
@@ -56,11 +57,113 @@ function getSettingNumber(key, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function getSettingFlag(key, fallback = false) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  if (!row) return fallback;
+  return row.value === '1' || String(row.value).toLowerCase() === 'true';
+}
+
+const SHIFT_SCHEDULE_247 = [
+  { label: 'Shift Pagi (07:00)', hour: 7, minute: 0 },
+  { label: 'Shift Sore (15:00)', hour: 15, minute: 0 },
+  { label: 'Shift Malam (23:00)', hour: 23, minute: 0 },
+];
+const SHIFT_SCHEDULE_125 = [{ label: 'Shift Harian 12/5 (07:00)', hour: 7, minute: 0 }];
+const SHIFT_PRESETS_247 = SHIFT_SCHEDULE_247.map((s) => s.label);
+
+function getWibParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Jakarta',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return {
+    dateStr: `${map.year}-${map.month}-${map.day}`,
+    year: Number(map.year),
+    month: Number(map.month),
+    day: Number(map.day),
+    hour: Number(map.hour) % 24,
+    minute: Number(map.minute) || 0,
+  };
+}
+
+function wibDateTimeToIso(dateStr, hour, minute = 0) {
+  const [y, m, d] = String(dateStr).split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d, hour - 7, minute, 0)).toISOString();
+}
+
+function getShiftScheduleForMode(operationMode) {
+  return operationMode === '12/5' ? SHIFT_SCHEDULE_125 : SHIFT_SCHEDULE_247;
+}
+
+function getCurrentShiftEntryForMode(operationMode, wibHour) {
+  if (operationMode === '12/5') {
+    return wibHour >= 7 ? SHIFT_SCHEDULE_125[0] : null;
+  }
+  if (wibHour >= 7 && wibHour < 15) return SHIFT_SCHEDULE_247[0];
+  if (wibHour >= 15 && wibHour < 23) return SHIFT_SCHEDULE_247[1];
+  if (wibHour >= 23) return SHIFT_SCHEDULE_247[2];
+  return null;
+}
+
+function ensureActiveScheduledShiftsForToday(now = new Date()) {
+  if (!getSettingFlag('auto_open_shifts', false)) return false;
+  const wib = getWibParts(now);
+  if (wib.hour < 7) return false;
+
+  const slaMins = getSettingNumber('sla_minutes', 60);
+  const stos = db.prepare('SELECT * FROM stos').all();
+  let openedAny = false;
+
+  const insertSlot = db.prepare(`
+    INSERT INTO patrol_slots (sto_id, shift_date, slot_label, slot_number, opened_at, deadline_at, reminder_count, status, officer_name, notes)
+    VALUES (?, ?, ?, ?, ?, ?, 0, 'OPEN', ?, 'Dibuka otomatis sesuai jadwal WIB')
+  `);
+
+  for (const sto of stos) {
+    const entry = getCurrentShiftEntryForMode(sto.operation_mode, wib.hour);
+    if (!entry) continue;
+    const exists = db
+      .prepare('SELECT id FROM patrol_slots WHERE sto_id = ? AND shift_date = ? AND slot_label = ?')
+      .get(sto.id, wib.dateStr, entry.label);
+    if (exists) continue;
+
+    ensureDefaultPointsForSto(sto.id);
+    const existingCount = db
+      .prepare('SELECT COUNT(*) AS c FROM patrol_slots WHERE sto_id = ? AND shift_date = ?')
+      .get(sto.id, wib.dateStr).c;
+    const schedStartIso = wibDateTimeToIso(wib.dateStr, entry.hour, entry.minute);
+    const deadlineIso = new Date(new Date(schedStartIso).getTime() + slaMins * 60000).toISOString();
+    insertSlot.run(
+      sto.id,
+      wib.dateStr,
+      entry.label,
+      existingCount + 1,
+      schedStartIso,
+      deadlineIso,
+      sto.assigned_officer
+    );
+    openedAny = true;
+  }
+
+  return openedAny;
+}
+
 export async function sweepSlaAndReminders() {
   const now = new Date();
   const nowIso = now.toISOString();
   const rem1Mins = getSettingNumber('reminder_1_minutes', 30);
   const rem2Mins = getSettingNumber('reminder_2_minutes', 50);
+  const changedTables = new Set();
+
+  if (ensureActiveScheduledShiftsForToday(now)) {
+    changedTables.add('Patrol_Slots');
+  }
 
   const openSlots = db
     .prepare(
@@ -74,12 +177,17 @@ export async function sweepSlaAndReminders() {
   for (const slot of openSlots) {
     const openedMs = new Date(slot.opened_at).getTime();
     const deadlineMs = new Date(slot.deadline_at).getTime();
+    // Slot terjadwal masa depan (mis. 15:00 / 23:00 belum tiba): jangan sentuh SLA
+    if (now.getTime() < openedMs) continue;
+
     const elapsedMins = (now.getTime() - openedMs) / 60000;
 
     if (now.getTime() > deadlineMs) {
       db.prepare(
         `UPDATE patrol_slots SET status = 'TERLEWAT', korlap_notified = 1, notes = 'Melewati batas SLA 1 jam' WHERE id = ?`
       ).run(slot.id);
+      changedTables.add('Patrol_Slots');
+      changedTables.add('Log_Telegram');
 
       await dispatchTelegramNotification({
         recipientRole: 'KORLAP',
@@ -104,6 +212,8 @@ export async function sweepSlaAndReminders() {
         nowIso,
         slot.id
       );
+      changedTables.add('Patrol_Slots');
+      changedTables.add('Log_Telegram');
       await dispatchTelegramNotification({
         recipientRole: 'KORLAP',
         eventType: 'REMINDER_SLA',
@@ -122,6 +232,8 @@ export async function sweepSlaAndReminders() {
         nowIso,
         slot.id
       );
+      changedTables.add('Patrol_Slots');
+      changedTables.add('Log_Telegram');
       await dispatchTelegramNotification({
         recipientRole: 'KORLAP',
         eventType: 'REMINDER_SLA',
@@ -137,7 +249,16 @@ export async function sweepSlaAndReminders() {
     }
   }
 
-  await sweepOpenFindingReminders();
+  const findingsChanged = await sweepOpenFindingReminders();
+  if (findingsChanged) {
+    changedTables.add('Temuan_OM');
+    changedTables.add('Log_Telegram');
+  }
+
+  if (changedTables.size > 0) {
+    await flushOrQueueSheetSync([...changedTables]);
+  }
+  return { changedTables: [...changedTables] };
 }
 
 /** Dispatch a periodic or manual Telegram reminder for an unclosed OM finding. */
@@ -209,14 +330,17 @@ async function sweepOpenFindingReminders() {
     )
     .all();
 
+  let sentAny = false;
   for (const f of openFindings) {
     if ((f.reminder_count || 0) >= 24) continue;
     const anchorIso = f.last_reminder_at || f.reported_at;
     const elapsedMins = (nowMs - new Date(anchorIso).getTime()) / 60000;
     if (elapsedMins >= intervalMins) {
       await sendFindingReminderNotification(f, { reason: 'AUTO_SLA' });
+      sentAny = true;
     }
   }
+  return sentAny;
 }
 
 function getRequestOrigin(req) {
@@ -243,9 +367,7 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, service: 'SIPAS — Sistem Patroli STO', time: new Date().toISOString() });
 });
 
-app.get('/api/dashboard', async (_req, res) => {
-  await sweepSlaAndReminders();
-
+function buildDashboardPayload() {
   const stos = db.prepare('SELECT * FROM stos ORDER BY code ASC').all();
   const points = db.prepare('SELECT * FROM sto_points ORDER BY sto_id, type, id').all();
   const slots = db
@@ -297,7 +419,7 @@ app.get('/api/dashboard', async (_req, res) => {
   const { settings, telegramStatus } = buildSanitizedSettingsResponse();
   const subscribers = listBotSubscribers();
 
-  res.json({
+  return {
     serverTime: new Date().toISOString(),
     stos,
     points,
@@ -308,7 +430,36 @@ app.get('/api/dashboard', async (_req, res) => {
     settings,
     telegramStatus,
     subscribers,
+  };
+}
+
+app.get('/api/dashboard', async (_req, res) => {
+  if (IS_VERCEL) {
+    await ensureHydratedFromGoogleSheet({ refreshIfStale: true, maxAgeMs: 60000 }).catch(() => {});
+  }
+  await sweepSlaAndReminders();
+  res.json(buildDashboardPayload());
+});
+
+app.post('/api/sync', async (_req, res) => {
+  let pullResult = null;
+  if (process.env.SIPAS_DISABLE_GSHEET_SYNC !== '1') {
+    try {
+      pullResult = await pullMasterFromGoogleSheet();
+    } catch (err) {
+      pullResult = { ok: false, error: err.message };
+    }
+  }
+  const sweepResult = await sweepSlaAndReminders();
+  res.json({
+    ...buildDashboardPayload(),
+    syncMeta: { pullResult, sweepResult },
   });
+});
+
+app.post('/api/cron/run-reminders', async (_req, res) => {
+  const sweepResult = await sweepSlaAndReminders();
+  res.json({ ok: true, ...sweepResult, checkedAt: new Date().toISOString() });
 });
 
 // --- STO & Reference Points ---
@@ -452,25 +603,18 @@ app.delete('/api/points/:id', async (req, res) => {
 });
 
 // --- Shift & Patrol Slots ---
-const SHIFT_PRESETS_247 = ['Shift Pagi (07:00)', 'Shift Sore (15:00)', 'Shift Malam (23:00)'];
-
 function getDefaultWibShiftLabel(operationMode) {
-  const wibHourStr = new Intl.DateTimeFormat('en-GB', {
-    hour: '2-digit',
-    hour12: false,
-    timeZone: 'Asia/Jakarta',
-  }).format(new Date());
-  const wibHour = Number(wibHourStr);
+  const { hour } = getWibParts(new Date());
   if (operationMode === '12/5') {
     return 'Shift Harian 12/5 (07:00)';
   }
-  if (wibHour >= 7 && wibHour < 15) return SHIFT_PRESETS_247[0];
-  if (wibHour >= 15 && wibHour < 23) return SHIFT_PRESETS_247[1];
+  if (hour >= 7 && hour < 15) return SHIFT_PRESETS_247[0];
+  if (hour >= 15 && hour < 23) return SHIFT_PRESETS_247[1];
   return SHIFT_PRESETS_247[2];
 }
 
 app.post('/api/slots/start-shift', async (req, res) => {
-  const { sto_id, mode = 'single', slot_label } = req.body || {};
+  const { sto_id, mode = 'single', slot_label, allowDuplicate = false } = req.body || {};
   const stos = sto_id
     ? db.prepare('SELECT * FROM stos WHERE id = ?').all(Number(sto_id))
     : db.prepare('SELECT * FROM stos').all();
@@ -479,25 +623,49 @@ app.post('/api/slots/start-shift', async (req, res) => {
 
   const slaMins = getSettingNumber('sla_minutes', 60);
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
+  const todayStr = getWibParts(now).dateStr;
   const created = [];
+  const skippedDuplicates = [];
 
   const insertSlot = db.prepare(`
     INSERT INTO patrol_slots (sto_id, shift_date, slot_label, slot_number, opened_at, deadline_at, reminder_count, status, officer_name)
     VALUES (?, ?, ?, ?, ?, ?, 0, 'OPEN', ?)
   `);
 
+  const findOpenDuplicate = db.prepare(
+    `SELECT id FROM patrol_slots WHERE sto_id = ? AND shift_date = ? AND slot_label = ? AND status = 'OPEN'`
+  );
+
   for (const sto of stos) {
     ensureDefaultPointsForSto(sto.id);
     if (mode === 'full_day') {
-      const labels =
-        sto.operation_mode === '12/5'
-          ? ['Shift Harian 12/5 (07:00)']
-          : SHIFT_PRESETS_247;
-      labels.forEach((lbl, idx) => {
-        const openedAt = new Date(now.getTime() + idx * 1000).toISOString();
-        const deadlineAt = new Date(now.getTime() + slaMins * 60000).toISOString();
-        const info = insertSlot.run(sto.id, todayStr, lbl, idx + 1, openedAt, deadlineAt, sto.assigned_officer);
+      const schedule = getShiftScheduleForMode(sto.operation_mode);
+      let existingCount = db
+        .prepare('SELECT COUNT(*) AS c FROM patrol_slots WHERE sto_id = ? AND shift_date = ?')
+        .get(sto.id, todayStr).c;
+
+      schedule.forEach((entry, idx) => {
+        if (!allowDuplicate && findOpenDuplicate.get(sto.id, todayStr, entry.label)) {
+          skippedDuplicates.push({ stoCode: sto.code, slotLabel: entry.label });
+          return;
+        }
+        existingCount += 1;
+        const schedIso = wibDateTimeToIso(todayStr, entry.hour, entry.minute);
+        const schedMs = new Date(schedIso).getTime();
+        const isUpcomingToday = schedMs > now.getTime() + 60000;
+        const openedAt = isUpcomingToday ? schedIso : new Date(now.getTime() + idx * 1000).toISOString();
+        const deadlineAt = isUpcomingToday
+          ? new Date(schedMs + slaMins * 60000).toISOString()
+          : new Date(now.getTime() + slaMins * 60000).toISOString();
+        const info = insertSlot.run(
+          sto.id,
+          todayStr,
+          entry.label,
+          existingCount,
+          openedAt,
+          deadlineAt,
+          sto.assigned_officer
+        );
         created.push(Number(info.lastInsertRowid));
       });
     } else {
@@ -506,6 +674,10 @@ app.post('/api/slots/start-shift', async (req, res) => {
         .get(sto.id, todayStr).c;
       const customLabel = typeof slot_label === 'string' ? slot_label.trim() : '';
       const label = customLabel || getDefaultWibShiftLabel(sto.operation_mode);
+      if (!allowDuplicate && findOpenDuplicate.get(sto.id, todayStr, label)) {
+        skippedDuplicates.push({ stoCode: sto.code, slotLabel: label });
+        continue;
+      }
       const openedAt = now.toISOString();
       const deadlineAt = new Date(now.getTime() + slaMins * 60000).toISOString();
       const info = insertSlot.run(
@@ -521,8 +693,10 @@ app.post('/api/slots/start-shift', async (req, res) => {
     }
   }
 
-  await flushOrQueueSheetSync(['Patrol_Slots']);
-  res.status(201).json({ createdSlotIds: created });
+  if (created.length > 0) {
+    await flushOrQueueSheetSync(['Patrol_Slots']);
+  }
+  res.status(201).json({ createdSlotIds: created, skippedDuplicates });
 });
 
 app.patch('/api/slots/:id', async (req, res) => {
@@ -1186,10 +1360,29 @@ app.post('/api/telegram/broadcast-summary', async (_req, res) => {
   }
 });
 
+app.delete('/api/telegram/logs', async (req, res) => {
+  const mode = String(req.query?.mode || 'non_live');
+  let info;
+  if (mode === 'all') {
+    info = db.prepare('DELETE FROM telegram_logs').run();
+  } else {
+    info = db
+      .prepare("DELETE FROM telegram_logs WHERE delivery_mode = 'SIMULATED' OR delivery_status = 'FAILED'")
+      .run();
+  }
+  await flushOrQueueSheetSync(['Log_Telegram']);
+  res.json({ ok: true, mode, deleted: Number(info.changes || 0) });
+});
+
 app.get('/api/telegram/status', async (_req, res) => {
   try {
-    const diagnostics = await getTelegramDiagnostics();
-    res.json(diagnostics);
+    const [diagnostics, appsScriptBridge] = await Promise.all([
+      getTelegramDiagnostics(),
+      process.env.SIPAS_DISABLE_GSHEET_SYNC === '1'
+        ? Promise.resolve({ configured: false, skippedInTest: true })
+        : checkAppsScriptBridgeStatus(),
+    ]);
+    res.json({ ...diagnostics, appsScriptBridge });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1223,7 +1416,8 @@ function saveSettingsEntries(body = {}) {
 app.post('/api/telegram/setup', async (req, res) => {
   try {
     saveSettingsEntries(req.body || {});
-    const setup = await setupTelegramBot({ origin: getRequestOrigin(req) });
+    const origin = getRequestOrigin(req);
+    const setup = await setupTelegramBot({ origin });
     const cfg = getTelegramConfig();
     const sheetSync =
       process.env.SIPAS_DISABLE_GSHEET_SYNC === '1'
@@ -1233,13 +1427,20 @@ app.post('/api/telegram/setup', async (req, res) => {
             omChatId: cfg.omChatId,
             korlapChatId: cfg.korlapChatId,
             findingReminderMinutes: getSettingNumber('finding_reminder_minutes', 30),
+            webAppOrigin: origin,
+            autoOpenShifts: getSettingFlag('auto_open_shifts', false),
           });
-    const diagnostics = await getTelegramDiagnostics();
+    const [diagnostics, appsScriptBridge] = await Promise.all([
+      getTelegramDiagnostics(),
+      process.env.SIPAS_DISABLE_GSHEET_SYNC === '1'
+        ? Promise.resolve({ configured: false, skippedInTest: true })
+        : checkAppsScriptBridgeStatus(),
+    ]);
     res.json({
       ok: true,
       setup,
       sheetSync,
-      diagnostics,
+      diagnostics: { ...diagnostics, appsScriptBridge },
       ...buildSanitizedSettingsResponse(),
     });
   } catch (err) {
@@ -1261,8 +1462,20 @@ app.post('/api/telegram/test', async (req, res) => {
 
 app.put('/api/settings', async (req, res) => {
   saveSettingsEntries(req.body || {});
-  if (req.body?.clear_telegram_token === true && process.env.SIPAS_DISABLE_GSHEET_SYNC !== '1') {
-    await syncTelegramConfigToAppsScript({ clearToken: true }).catch(() => {});
+  if (process.env.SIPAS_DISABLE_GSHEET_SYNC !== '1') {
+    const syncPayload = {};
+    if (req.body?.clear_telegram_token === true) syncPayload.clearToken = true;
+    if (req.body?.finding_reminder_minutes !== undefined) {
+      syncPayload.findingReminderMinutes = getSettingNumber('finding_reminder_minutes', 30);
+    }
+    if (req.body?.auto_open_shifts !== undefined) {
+      syncPayload.autoOpenShifts = getSettingFlag('auto_open_shifts', false);
+    }
+    if (req.body?.telegram_om_chat_id !== undefined) syncPayload.omChatId = req.body.telegram_om_chat_id;
+    if (req.body?.telegram_korlap_chat_id !== undefined) syncPayload.korlapChatId = req.body.telegram_korlap_chat_id;
+    if (Object.keys(syncPayload).length > 0) {
+      await syncTelegramConfigToAppsScript(syncPayload).catch(() => {});
+    }
   }
   res.json(buildSanitizedSettingsResponse());
 });

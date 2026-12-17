@@ -296,9 +296,9 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                 </a>
               </div>
               <p className="mt-0.5 text-xs text-slate-600">
-                7 tab terstruktur: <code>Master_STO</code>, <code>Titik_Referensi</code>, <code>Patrol_Slots</code>,{' '}
+                8 tab terstruktur: <code>Master_STO</code>, <code>Titik_Referensi</code>, <code>Patrol_Slots</code>,{' '}
                 <code>Detail_Patroli</code>, <code>Temuan_OM</code>, <code>Log_Telegram</code>,{' '}
-                <code>Log_Keamanan</code>.
+                <code>Log_Keamanan</code>, <code>Bot_Subscribers</code>.
                 {settings.gsheet_last_sync_at && (
                   <span className="ml-2 text-[11px] font-medium text-emerald-700">
                     Sync terakhir: {formatWib(settings.gsheet_last_sync_at)}
@@ -836,13 +836,13 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                 </li>
                 <li>Hapus kode bawaan di <code>Code.gs</code>, lalu salin &amp; tempel kode di bawah ini dan simpan.</li>
                 <li>
-                  Klik <strong>Deploy → New deployment</strong> (atau <strong>Manage deployments → Edit → New version</strong> bila update) → tipe <strong>Web app</strong> → set{' '}
-                  <em>Execute as</em>: <strong>Me</strong> &amp; <em>Who has access</em>: <strong>Anyone</strong>.
+                  <strong>Wajib 1x Otorisasi &amp; Trigger 24/7:</strong> Di toolbar atas editor Apps Script, pilih fungsi{' '}
+                  <code>otorisasiDanAktifkan247</code> lalu klik <strong>Run → Review permissions → Allow</strong> agar izin{' '}
+                  <code>UrlFetchApp.fetch</code> (kirim Telegram) &amp; trigger 5 menit aktif penuh.
                 </li>
                 <li>
-                  <em>(Opsional Reminder 24/7):</em> Di editor Apps Script, pilih fungsi{' '}
-                  <code>pasangTriggerOtomatis5Menit</code> lalu klik <strong>Run</strong> agar Google Sheet{' '}
-                  <code>Temuan_OM</code> &amp; <code>Patrol_Slots</code> memicu reminder Telegram otomatis tiap 5 menit.
+                  Klik <strong>Deploy → New deployment</strong> (atau <strong>Manage deployments → Edit → New version → Deploy</strong>) → tipe <strong>Web app</strong> → set{' '}
+                  <em>Execute as</em>: <strong>Me</strong> &amp; <em>Who has access</em>: <strong>Anyone</strong>.
                 </li>
                 <li>Salin URL Web App (<code>.../exec</code>), tempel di form bawah lalu klik <strong>Uji Koneksi &amp; Simpan</strong>.</li>
               </ol>

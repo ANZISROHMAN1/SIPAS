@@ -432,13 +432,63 @@ export async function testAppsScriptWebhook(urlInput, spreadsheetIdInput) {
   }
   const spreadsheetId = extractSpreadsheetId(spreadsheetIdInput || getSettings().gsheet_spreadsheet_id);
   const sep = webhookUrl.includes('?') ? '&' : '?';
-  const res = await fetch(
-    `${webhookUrl}${sep}action=ping&spreadsheetId=${encodeURIComponent(spreadsheetId)}`,
-    { method: 'GET', redirect: 'follow' }
-  );
-  const text = await res.text();
-  if (!res.ok) throw new Error(`HTTP ${res.status} dari Apps Script`);
-  return parseJsonOrExplainAppsScriptError(text);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      `${webhookUrl}${sep}action=ping&spreadsheetId=${encodeURIComponent(spreadsheetId)}`,
+      { method: 'GET', redirect: 'follow', signal: controller.signal }
+    );
+    const text = await res.text();
+    if (!res.ok) throw new Error(`HTTP ${res.status} dari Apps Script`);
+    return parseJsonOrExplainAppsScriptError(text);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function checkAppsScriptBridgeStatus() {
+  const settings = getSettings();
+  const webhookUrl = (settings.gsheet_webhook_url || '').trim();
+  if (!webhookUrl) {
+    return {
+      configured: false,
+      reachable: false,
+      bridgeVersion: null,
+      triggerActive: false,
+      urlFetchAuthorized: null,
+      lastBridgeError: '',
+      lastSweepAt: '',
+    };
+  }
+  try {
+    const ping = await testAppsScriptWebhook(webhookUrl, settings.gsheet_spreadsheet_id);
+    const bridge = ping.bridge || {};
+    return {
+      configured: true,
+      reachable: true,
+      spreadsheetName: ping.spreadsheetName || '',
+      service: ping.service || '',
+      bridgeVersion: bridge.bridgeVersion || 'legacy',
+      triggerActive: Boolean(bridge.triggerActive),
+      urlFetchAuthorized:
+        typeof bridge.urlFetchAuthorized === 'boolean' ? bridge.urlFetchAuthorized : null,
+      hasBotToken: Boolean(bridge.hasBotToken),
+      autoOpenShifts: Boolean(bridge.autoOpenShifts),
+      lastSweepAt: bridge.lastSweepAt || '',
+      lastBridgeError: bridge.authError || bridge.lastBridgeError || bridge.triggerError || '',
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      reachable: false,
+      bridgeVersion: null,
+      triggerActive: false,
+      urlFetchAuthorized: null,
+      lastBridgeError: err.name === 'AbortError' ? 'Timeout menghubungi Apps Script' : err.message,
+      lastSweepAt: '',
+    };
+  }
 }
 
 function getVercelWaitUntil() {
@@ -614,6 +664,8 @@ export async function syncTelegramConfigToAppsScript({
   korlapChatId = '',
   findingReminderMinutes = 30,
   clearToken = false,
+  webAppOrigin = '',
+  autoOpenShifts = undefined,
 } = {}) {
   const settings = getSettings();
   const webhookUrl = (settings.gsheet_webhook_url || '').trim();
@@ -633,6 +685,8 @@ export async function syncTelegramConfigToAppsScript({
         korlapChatId,
         findingReminderMinutes,
         clearToken,
+        webAppOrigin,
+        ...(autoOpenShifts !== undefined ? { autoOpenShifts: Boolean(autoOpenShifts) } : {}),
       }),
     });
     const text = await res.text();
@@ -914,10 +968,18 @@ export async function pullMasterFromGoogleSheet() {
       let slotId;
       if (existingSlot) {
         slotId = existingSlot.id;
-        if (existingSlot.status === 'OPEN' && status !== 'OPEN') {
+        if (existingSlot.status === 'OPEN') {
+          const nextStatus = status !== 'OPEN' ? status : existingSlot.status;
           db.prepare(
-            `UPDATE patrol_slots SET status = ?, reminder_count = MAX(reminder_count, ?), last_reminder_at = COALESCE(?, last_reminder_at), submitted_at = COALESCE(?, submitted_at), korlap_notified = MAX(korlap_notified, ?), notes = COALESCE(NULLIF(?, ''), notes) WHERE id = ?`
-          ).run(status, remCount, lastRemAt, submittedAt, korlapNotified, notes, slotId);
+            `UPDATE patrol_slots
+             SET status = ?,
+                 reminder_count = MAX(reminder_count, ?),
+                 last_reminder_at = COALESCE(?, last_reminder_at),
+                 submitted_at = COALESCE(?, submitted_at),
+                 korlap_notified = MAX(korlap_notified, ?),
+                 notes = COALESCE(NULLIF(?, ''), notes)
+             WHERE id = ?`
+          ).run(nextStatus, remCount, lastRemAt, submittedAt, korlapNotified, notes, slotId);
         }
       } else {
         const info = db

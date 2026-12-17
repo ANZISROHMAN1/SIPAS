@@ -148,7 +148,10 @@ export default function PatrolFormWizard({
     }
   };
 
-  const remaining = useMemo(() => getRemainingInfo(slot?.deadline_at, nowMs), [slot?.deadline_at, nowMs]);
+  const remaining = useMemo(
+    () => getRemainingInfo(slot?.deadline_at, nowMs, slot?.opened_at),
+    [slot?.deadline_at, slot?.opened_at, nowMs]
+  );
 
   const verifyGpsOnServer = async (reading) => {
     setGpsChecking(true);
@@ -476,13 +479,21 @@ export default function PatrolFormWizard({
           <div
             className={`flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold tabular-nums ${slot.status === 'TERLEWAT' || remaining.expired
                 ? 'border-red-200 bg-red-50 text-red-700'
-                : remaining.minutesLeft <= 15
-                  ? 'border-amber-200 bg-amber-50 text-amber-800'
-                  : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                : remaining.scheduled
+                  ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                  : remaining.minutesLeft <= 15
+                    ? 'border-amber-200 bg-amber-50 text-amber-800'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
               }`}
           >
             <Clock className="h-4 w-4" />
-            <span>{slot.status === 'OPEN' ? `SLA 1 Jam: ${remaining.text}` : `Status: ${slot.status}`}</span>
+            <span>
+              {slot.status === 'OPEN'
+                ? remaining.scheduled
+                  ? `Terjadwal (${remaining.text} • ${remaining.countdownText})`
+                  : `SLA 1 Jam: ${remaining.text}`
+                : `Status: ${slot.status}`}
+            </span>
           </div>
           <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-600">
             Reminder: <strong className="text-slate-900">{slot.reminder_count}/2</strong>
