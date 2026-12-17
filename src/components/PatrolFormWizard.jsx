@@ -17,10 +17,12 @@ import {
 import RealtimeCameraModal from './RealtimeCameraModal';
 import { createSimulatedFakeGps, createSimulatedValidGps, requestBrowserGps } from '../utils/gps';
 import { getRemainingInfo } from '../utils/format';
+import { SHIFT_OPTIONS } from '../utils/shifts';
 
 export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSubmitted }) {
   const [loading, setLoading] = useState(true);
   const [slot, setSlot] = useState(null);
+  const [updatingShift, setUpdatingShift] = useState(false);
   const [points, setPoints] = useState([]);
   const [officerName, setOfficerName] = useState(officerDefault || '');
   const [currentStep, setCurrentStep] = useState(1);
@@ -82,6 +84,24 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
   useEffect(() => {
     if (slotId) loadSlot();
   }, [slotId]);
+
+  const handleSelectShift = async (newLabel) => {
+    if (!slot || slot.status !== 'OPEN' || slot.slot_label === newLabel) return;
+    setUpdatingShift(true);
+    try {
+      const res = await fetch(`/api/slots/${slotId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot_label: newLabel }),
+      });
+      const data = await res.json();
+      if (res.ok && data.slot) {
+        setSlot(data.slot);
+      }
+    } finally {
+      setUpdatingShift(false);
+    }
+  };
 
   const remaining = useMemo(() => getRemainingInfo(slot?.deadline_at, nowMs), [slot?.deadline_at, nowMs]);
 
@@ -382,6 +402,29 @@ export default function PatrolFormWizard({ slotId, officerDefault, onBack, onSub
               <strong className="text-slate-700">{slot.has_monthly_tank ? 'Ya' : 'Tidak'}</strong> • Radius:{' '}
               {slot.geofence_radius_m}m
             </p>
+            {slot.status === 'OPEN' && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-bold text-slate-500">Pilih Jam Shift:</span>
+                {SHIFT_OPTIONS.map((opt) => {
+                  const isActive = slot.slot_label === opt.label;
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      disabled={updatingShift}
+                      onClick={() => handleSelectShift(opt.label)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
+                        isActive
+                          ? 'bg-sky-600 text-white shadow-2xs'
+                          : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-sky-300 hover:bg-sky-50'
+                      }`}
+                    >
+                      {opt.shortLabel} ({opt.tag})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
 

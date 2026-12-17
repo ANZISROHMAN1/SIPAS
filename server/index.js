@@ -452,6 +452,23 @@ app.delete('/api/points/:id', async (req, res) => {
 });
 
 // --- Shift & Patrol Slots ---
+const SHIFT_PRESETS_247 = ['Shift Pagi (07:00)', 'Shift Sore (15:00)', 'Shift Malam (23:00)'];
+
+function getDefaultWibShiftLabel(operationMode) {
+  const wibHourStr = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Jakarta',
+  }).format(new Date());
+  const wibHour = Number(wibHourStr);
+  if (operationMode === '12/5') {
+    return 'Shift Harian 12/5 (07:00)';
+  }
+  if (wibHour >= 7 && wibHour < 15) return SHIFT_PRESETS_247[0];
+  if (wibHour >= 15 && wibHour < 23) return SHIFT_PRESETS_247[1];
+  return SHIFT_PRESETS_247[2];
+}
+
 app.post('/api/slots/start-shift', async (req, res) => {
   const { sto_id, mode = 'single', slot_label } = req.body || {};
   const stos = sto_id
@@ -475,8 +492,8 @@ app.post('/api/slots/start-shift', async (req, res) => {
     if (mode === 'full_day') {
       const labels =
         sto.operation_mode === '12/5'
-          ? ['Slot Harian (12/5)']
-          : ['Shift Pagi (08:00)', 'Shift Sore (16:00)', 'Shift Malam (00:00)'];
+          ? ['Shift Harian 12/5 (07:00)']
+          : SHIFT_PRESETS_247;
       labels.forEach((lbl, idx) => {
         const openedAt = new Date(now.getTime() + idx * 1000).toISOString();
         const deadlineAt = new Date(now.getTime() + slaMins * 60000).toISOString();
@@ -487,12 +504,8 @@ app.post('/api/slots/start-shift', async (req, res) => {
       const existingCount = db
         .prepare('SELECT COUNT(*) AS c FROM patrol_slots WHERE sto_id = ? AND shift_date = ?')
         .get(sto.id, todayStr).c;
-      const defaultLabels247 = ['Shift Pagi (08:00)', 'Shift Sore (16:00)', 'Shift Malam (00:00)'];
-      const label =
-        slot_label ||
-        (sto.operation_mode === '12/5'
-          ? `Slot Cek #${existingCount + 1} (12/5)`
-          : defaultLabels247[existingCount % 3]);
+      const customLabel = typeof slot_label === 'string' ? slot_label.trim() : '';
+      const label = customLabel || getDefaultWibShiftLabel(sto.operation_mode);
       const openedAt = now.toISOString();
       const deadlineAt = new Date(now.getTime() + slaMins * 60000).toISOString();
       const info = insertSlot.run(
@@ -510,6 +523,30 @@ app.post('/api/slots/start-shift', async (req, res) => {
 
   await flushOrQueueSheetSync();
   res.status(201).json({ createdSlotIds: created });
+});
+
+app.patch('/api/slots/:id', async (req, res) => {
+  const slotId = Number(req.params.id);
+  const slot = db.prepare('SELECT * FROM patrol_slots WHERE id = ?').get(slotId);
+  if (!slot) return res.status(404).json({ error: 'Slot patroli tidak ditemukan' });
+  if (slot.status !== 'OPEN') {
+    return res.status(400).json({ error: 'Jam shift hanya bisa diubah saat slot masih berstatus OPEN.' });
+  }
+  const newLabel = String(req.body?.slot_label || '').trim();
+  if (!newLabel) {
+    return res.status(400).json({ error: 'Pilihan shift wajib diisi.' });
+  }
+  db.prepare('UPDATE patrol_slots SET slot_label = ? WHERE id = ?').run(newLabel, slotId);
+  const updated = db
+    .prepare(
+      `SELECT ps.*, s.code AS sto_code, s.name AS sto_name, s.region, s.operation_mode, s.has_monthly_tank, s.lat AS sto_lat, s.lng AS sto_lng, s.geofence_radius_m, s.korlap_name
+       FROM patrol_slots ps
+       JOIN stos s ON s.id = ps.sto_id
+       WHERE ps.id = ?`
+    )
+    .get(slotId);
+  await flushOrQueueSheetSync();
+  res.json({ ok: true, slot: updated });
 });
 
 app.get('/api/slots/:id', async (req, res) => {

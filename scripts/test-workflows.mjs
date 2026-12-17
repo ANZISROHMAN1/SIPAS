@@ -119,6 +119,13 @@ try {
   const openDpkSlot = dash.data.slots.find((s) => s.sto_id === stoDpk.id && s.status === 'OPEN');
   assert.ok(openKbySlot && openDpkSlot);
 
+  const patchShift = await api(`/api/slots/${openKbySlot.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ slot_label: 'Shift Sore (15:00)' }),
+  });
+  assert.equal(patchShift.status, 200);
+  assert.equal(patchShift.data.slot.slot_label, 'Shift Sore (15:00)');
+
   console.log('3. Flowchart 1: GPS Validation & Fake GPS Rejection...');
   const fakeCheck = await api(`/api/slots/${openKbySlot.id}/validate-gps`, {
     method: 'POST',
@@ -187,13 +194,33 @@ try {
   assert.equal(submitNormal.data.slotStatus, 'HIJAU');
   assert.equal(submitNormal.data.hasAnomaly, false);
 
-  console.log('6. Flowchart 2: Start Shift (24/7 = 3x, 12/5 = 1x) & Submit with Anomaly -> Bot Telegram + OM...');
+  const patchClosed = await api(`/api/slots/${openKbySlot.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ slot_label: 'Shift Malam (23:00)' }),
+  });
+  assert.equal(patchClosed.status, 400);
+
+  console.log('6. Flowchart 2: Start Shift (24/7 = 3x [07:00, 15:00, 23:00], 12/5 = 1x) & Submit with Anomaly -> Bot Telegram + OM...');
   const startNew = await api('/api/slots/start-shift', {
     method: 'POST',
     body: JSON.stringify({ sto_id: stoKby.id, mode: 'full_day' }),
   });
   assert.equal(startNew.status, 201);
   assert.equal(startNew.data.createdSlotIds.length, 3); // 24/7 = 3 slots
+
+  const fullDaySlots = await Promise.all(startNew.data.createdSlotIds.map((sid) => api(`/api/slots/${sid}`)));
+  assert.deepEqual(
+    fullDaySlots.map((r) => r.data.slot.slot_label),
+    ['Shift Pagi (07:00)', 'Shift Sore (15:00)', 'Shift Malam (23:00)']
+  );
+
+  const startCustomShift = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ sto_id: stoDpk.id, mode: 'single', slot_label: 'Shift Malam (23:00)' }),
+  });
+  assert.equal(startCustomShift.status, 201);
+  const customDetail = await api(`/api/slots/${startCustomShift.data.createdSlotIds[0]}`);
+  assert.equal(customDetail.data.slot.slot_label, 'Shift Malam (23:00)');
 
   const newSlotId = startNew.data.createdSlotIds[0];
   const newSlotDetail = await api(`/api/slots/${newSlotId}`);

@@ -16,6 +16,7 @@ import {
   Timer,
 } from 'lucide-react';
 import { formatShortTime, formatWib, getRemainingInfo } from '../utils/format';
+import { SHIFT_OPTIONS } from '../utils/shifts';
 
 export default function ShiftSlotDashboard({
   stos,
@@ -31,7 +32,9 @@ export default function ShiftSlotDashboard({
 }) {
   const [filter, setFilter] = useState('ALL');
   const [selectedStoId, setSelectedStoId] = useState('ALL');
+  const [selectedShiftLabel, setSelectedShiftLabel] = useState('AUTO');
   const [startingShift, setStartingShift] = useState(false);
+  const [updatingShiftId, setUpdatingShiftId] = useState(null);
   const [simulatingId, setSimulatingId] = useState(null);
   const [nowMs, setNowMs] = useState(Date.now());
 
@@ -58,11 +61,28 @@ export default function ShiftSlotDashboard({
         body: JSON.stringify({
           sto_id: selectedStoId === 'ALL' ? null : Number(selectedStoId),
           mode,
+          ...(mode === 'single' && selectedShiftLabel !== 'AUTO' ? { slot_label: selectedShiftLabel } : {}),
         }),
       });
       await onRefresh();
     } finally {
       setStartingShift(false);
+    }
+  };
+
+  const handleChangeSlotShift = async (slotId, slotLabel) => {
+    setUpdatingShiftId(slotId);
+    try {
+      const res = await fetch(`/api/slots/${slotId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ slot_label: slotLabel }),
+      });
+      if (res.ok) {
+        await onRefresh();
+      }
+    } finally {
+      setUpdatingShiftId(null);
     }
   };
 
@@ -159,6 +179,34 @@ export default function ShiftSlotDashboard({
                   </option>
                 ))}
               </select>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-bold text-sky-100 mr-0.5">Jam Shift:</span>
+              <button
+                type="button"
+                onClick={() => setSelectedShiftLabel('AUTO')}
+                className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
+                  selectedShiftLabel === 'AUTO'
+                    ? 'bg-white text-sky-800 shadow-2xs'
+                    : 'border border-white/25 bg-white/10 text-white hover:bg-white/20'
+                }`}
+              >
+                Auto
+              </button>
+              {SHIFT_OPTIONS.map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => setSelectedShiftLabel(opt.label)}
+                  className={`rounded-lg px-2 py-1 text-[10px] font-bold transition ${
+                    selectedShiftLabel === opt.label
+                      ? 'bg-amber-300 text-slate-950 shadow-2xs'
+                      : 'border border-white/25 bg-white/10 text-white hover:bg-white/20'
+                  }`}
+                >
+                  {opt.shortLabel}
+                </button>
+              ))}
             </div>
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -343,6 +391,29 @@ export default function ShiftSlotDashboard({
                         {slot.sto_name}
                       </h3>
                       <div className="text-xs font-medium text-slate-600">{slot.slot_label}</div>
+                      {slot.status === 'OPEN' && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] font-semibold text-slate-400">Ubah Shift:</span>
+                          {SHIFT_OPTIONS.map((opt) => {
+                            const active = slot.slot_label === opt.label;
+                            return (
+                              <button
+                                key={opt.label}
+                                type="button"
+                                disabled={updatingShiftId === slot.id}
+                                onClick={() => handleChangeSlotShift(slot.id, opt.label)}
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                                  active
+                                    ? 'bg-sky-600 text-white'
+                                    : 'border border-slate-200 bg-slate-50 text-slate-600 hover:bg-sky-50 hover:text-sky-700'
+                                }`}
+                              >
+                                {opt.shortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                       <div className="mt-1 text-[11px] text-slate-400">
                         Dibuka {formatShortTime(slot.opened_at)} • Batas {formatShortTime(slot.deadline_at)} •{' '}
                         <span className="text-slate-600 font-medium">{slot.officer_name || '-'}</span>
