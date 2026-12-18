@@ -1093,6 +1093,7 @@ app.post('/api/slots/:id/submit', async (req, res) => {
         stoId: sto.id,
         slotId,
         findingId,
+        photos: savedPhotosForFinding,
         messageText: anomalyMsg,
         excludeChatIds: telegramResult.deliveredChatIds || [],
       });
@@ -1225,6 +1226,7 @@ app.post('/api/emergency', async (req, res) => {
       eventType: 'LAPOR_DARURAT',
       stoId: sto.id,
       findingId,
+      photos,
       messageText: emergencyMsg,
       excludeChatIds: telegramResult.deliveredChatIds || [],
     });

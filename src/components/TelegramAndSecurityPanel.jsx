@@ -47,7 +47,7 @@ export default function TelegramAndSecurityPanel({
       .then((data) => {
         if (active && data && !data.error) setDiagnostics(data);
       })
-      .catch(() => {});
+      .catch(() => { });
     return () => {
       active = false;
     };
@@ -294,10 +294,10 @@ export default function TelegramAndSecurityPanel({
   const bridge = diagnostics?.appsScriptBridge;
   const bridgeNeedsAttention = Boolean(
     bridge?.configured &&
-      (!bridge.reachable ||
-        bridge.bridgeVersion !== 'v3' ||
-        bridge.urlFetchAuthorized === false ||
-        !bridge.triggerActive)
+    (!bridge.reachable ||
+      bridge.bridgeVersion !== 'v3' ||
+      bridge.urlFetchAuthorized === false ||
+      !bridge.triggerActive)
   );
 
   const handleToggleSubscriber = async (sub) => {
@@ -361,9 +361,8 @@ export default function TelegramAndSecurityPanel({
                 { key: 'ALL', label: `Semua (${telegramLogs.length})` },
                 {
                   key: 'SENT',
-                  label: `Terkirim (${
-                    telegramLogs.filter((l) => l.delivery_mode === 'TELEGRAM_API' && l.delivery_status === 'SENT').length
-                  })`,
+                  label: `Terkirim (${telegramLogs.filter((l) => l.delivery_mode === 'TELEGRAM_API' && l.delivery_status === 'SENT').length
+                    })`,
                 },
                 { key: 'FAILED', label: `Gagal (${telegramLogs.filter((l) => l.delivery_status === 'FAILED').length})` },
                 {
@@ -375,9 +374,8 @@ export default function TelegramAndSecurityPanel({
                   key={t.key}
                   type="button"
                   onClick={() => setLogFilter(t.key)}
-                  className={`rounded-lg px-2.5 py-1 transition ${
-                    logFilter === t.key ? 'bg-sky-600 text-white shadow-2xs' : 'text-slate-600 hover:bg-white'
-                  }`}
+                  className={`rounded-lg px-2.5 py-1 transition ${logFilter === t.key ? 'bg-sky-600 text-white shadow-2xs' : 'text-slate-600 hover:bg-white'
+                    }`}
                 >
                   {t.label}
                 </button>
@@ -406,13 +404,12 @@ export default function TelegramAndSecurityPanel({
               filteredLogs.map((log) => (
                 <div
                   key={log.id}
-                  className={`rounded-2xl border p-4 text-xs ${
-                    log.delivery_status === 'FAILED'
-                      ? 'border-red-300 bg-red-50/45'
-                      : log.recipient_role === 'KORLAP'
-                        ? 'border-amber-200 bg-amber-50/40'
-                        : 'border-sky-200 bg-sky-50/30'
-                  }`}
+                  className={`rounded-2xl border p-4 text-xs ${log.delivery_status === 'FAILED'
+                    ? 'border-red-300 bg-red-50/45'
+                    : log.recipient_role === 'KORLAP'
+                      ? 'border-amber-200 bg-amber-50/40'
+                      : 'border-sky-200 bg-sky-50/30'
+                    }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
@@ -431,13 +428,12 @@ export default function TelegramAndSecurityPanel({
                         </span>
                       )}
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
-                          log.delivery_status === 'FAILED'
-                            ? 'bg-red-100 text-red-700'
-                            : log.delivery_mode === 'SIMULATED'
-                              ? 'bg-slate-200 text-slate-700'
-                              : 'bg-emerald-100 text-emerald-800'
-                        }`}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${log.delivery_status === 'FAILED'
+                          ? 'bg-red-100 text-red-700'
+                          : log.delivery_mode === 'SIMULATED'
+                            ? 'bg-slate-200 text-slate-700'
+                            : 'bg-emerald-100 text-emerald-800'
+                          }`}
                       >
                         {log.delivery_status === 'FAILED'
                           ? 'GAGAL'
@@ -449,10 +445,6 @@ export default function TelegramAndSecurityPanel({
                     <span className="text-[11px] text-slate-500">{formatWib(log.created_at)}</span>
                   </div>
 
-                  <pre className="mt-2.5 whitespace-pre-wrap rounded-2xl border border-slate-200 bg-white p-3.5 font-sans text-xs leading-relaxed text-slate-800 shadow-2xs">
-                    {formatTelegramPreviewText(log.message_text)}
-                  </pre>
-
                   {log.photos && log.photos.length > 0 && (
                     <div className="mt-2.5 flex flex-wrap gap-2">
                       {log.photos.map((p, idx) => (
@@ -463,6 +455,10 @@ export default function TelegramAndSecurityPanel({
                       ))}
                     </div>
                   )}
+
+                  <pre className="mt-2.5 whitespace-pre-wrap rounded-2xl border border-slate-200 bg-white p-3.5 font-sans text-xs leading-relaxed text-slate-800 shadow-2xs">
+                    {formatTelegramPreviewText(log.message_text)}
+                  </pre>
 
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                     <span>Mode: {log.delivery_mode} ({log.delivery_status})</span>
@@ -506,11 +502,10 @@ export default function TelegramAndSecurityPanel({
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
             <div
-              className={`rounded-xl border px-3 py-2 text-[11px] ${
-                tokenConfigured
-                  ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                  : 'border-amber-200 bg-amber-50 text-amber-900'
-              }`}
+              className={`rounded-xl border px-3 py-2 text-[11px] ${tokenConfigured
+                ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+                }`}
             >
               <div className="font-extrabold">1. Webhook Vercel → Telegram</div>
               <div className="mt-0.5 text-[10px]">
@@ -523,13 +518,12 @@ export default function TelegramAndSecurityPanel({
             </div>
 
             <div
-              className={`rounded-xl border px-3 py-2 text-[11px] ${
-                !bridge?.configured
-                  ? 'border-slate-200 bg-slate-50 text-slate-700'
-                  : bridgeNeedsAttention
-                    ? 'border-red-200 bg-red-50 text-red-900'
-                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-              }`}
+              className={`rounded-xl border px-3 py-2 text-[11px] ${!bridge?.configured
+                ? 'border-slate-200 bg-slate-50 text-slate-700'
+                : bridgeNeedsAttention
+                  ? 'border-red-200 bg-red-50 text-red-900'
+                  : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
+                }`}
             >
               <div className="font-extrabold">2. Apps Script 24/7 (Google Sheet)</div>
               <div className="mt-0.5 text-[10px]">

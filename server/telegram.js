@@ -285,6 +285,101 @@ function buildPhotoPayloads(photos = []) {
   return prepared;
 }
 
+async function postTelegramPhoto(
+  botToken,
+  chatId,
+  photoPayload,
+  { caption = '', parseMode = '' } = {}
+) {
+  const form = new FormData();
+  form.append('chat_id', chatId);
+  form.append(
+    'photo',
+    new Blob([photoPayload.buffer], { type: photoPayload.mimeType }),
+    photoPayload.filename
+  );
+  if (caption) {
+    form.append('caption', caption);
+  }
+  if (parseMode) {
+    form.append('parse_mode', parseMode);
+  }
+  const res = await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
+    method: 'POST',
+    body: form,
+  });
+  const json = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
+  return {
+    ok: Boolean(res.ok && json.ok),
+    description: json.description || (json.ok ? 'OK' : `HTTP ${res.status}`),
+  };
+}
+
+async function postTelegramMediaGroup(botToken, chatId, photoPayloads) {
+  const form = new FormData();
+  form.append('chat_id', chatId);
+  const media = photoPayloads.map((p, idx) => {
+    const field = `photo${idx}`;
+    form.append(field, new Blob([p.buffer], { type: p.mimeType }), p.filename);
+    return {
+      type: 'photo',
+      media: `attach://${field}`,
+      ...(p.caption ? { caption: p.caption.slice(0, 1024) } : {}),
+    };
+  });
+  form.append('media', JSON.stringify(media));
+  const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMediaGroup`, {
+    method: 'POST',
+    body: form,
+  });
+  const json = await res.json().catch(() => ({ ok: false, description: `HTTP ${res.status}` }));
+  return {
+    ok: Boolean(res.ok && json.ok),
+    description: json.description || (json.ok ? 'OK' : `HTTP ${res.status}`),
+  };
+}
+
+/** Send evidence photo(s) first, followed by formatted message text underneath (or combined caption for single short message). */
+async function sendNotificationWithMediaFirst({ botToken, chatId, messageText, photoPayloads }) {
+  if (!photoPayloads || photoPayloads.length === 0) {
+    return sendTelegramText({ botToken, chatId, text: messageText, parseMode: 'Markdown' });
+  }
+
+  const plainLen = String(messageText || '')
+    .replace(/\[([^\]\n]+)\]\(tg:\/\/user\?id=\d+\)/g, '$1')
+    .length;
+
+  if (photoPayloads.length === 1 && plainLen <= 950) {
+    const captionHtml = markdownToSafeTelegramHtml(messageText);
+    const singleRes = await postTelegramPhoto(botToken, chatId, photoPayloads[0], {
+      caption: captionHtml,
+      parseMode: 'HTML',
+    });
+    if (singleRes.ok) {
+      return singleRes;
+    }
+    await postTelegramPhoto(botToken, chatId, photoPayloads[0], {
+      caption: photoPayloads[0].caption,
+    }).catch(() => {});
+    return sendTelegramText({ botToken, chatId, text: messageText, parseMode: 'Markdown' });
+  }
+
+  if (photoPayloads.length >= 2) {
+    const groupRes = await postTelegramMediaGroup(botToken, chatId, photoPayloads);
+    if (!groupRes.ok) {
+      for (const p of photoPayloads) {
+        await postTelegramPhoto(botToken, chatId, p, { caption: p.caption }).catch(() => {});
+      }
+    }
+  } else {
+    await postTelegramPhoto(botToken, chatId, photoPayloads[0], {
+      caption: photoPayloads[0].caption,
+    }).catch(() => {});
+  }
+
+  return sendTelegramText({ botToken, chatId, text: messageText, parseMode: 'Markdown' });
+}
+
 export async function dispatchTelegramNotification({
   recipientRole,
   eventType,
@@ -311,27 +406,17 @@ export async function dispatchTelegramNotification({
 
     for (const chatId of targetChatIds) {
       try {
-        const msgRes = await sendTelegramText({
+        const msgRes = await sendNotificationWithMediaFirst({
           botToken,
           chatId,
-          text: messageText,
-          parseMode: 'Markdown',
+          messageText,
+          photoPayloads,
         });
         if (!msgRes.ok) {
           errors.push(`${chatId}: ${msgRes.description || 'Gagal'}`);
           continue;
         }
         deliveredChatIds.push(chatId);
-        for (const p of photoPayloads) {
-          const form = new FormData();
-          form.append('chat_id', chatId);
-          form.append('photo', new Blob([p.buffer], { type: p.mimeType }), p.filename);
-          form.append('caption', p.caption);
-          await fetch(`https://api.telegram.org/bot${botToken}/sendPhoto`, {
-            method: 'POST',
-            body: form,
-          });
-        }
       } catch (err) {
         errors.push(`${chatId}: ${err.message}`);
       }
