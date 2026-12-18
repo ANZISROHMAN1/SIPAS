@@ -5,12 +5,15 @@ import {
   ArrowRight,
   Bell,
   Bot,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Clock,
   FastForward,
   Fuel,
   Play,
   PlusCircle,
+  Search,
   ShieldAlert,
   Sparkles,
   Timer,
@@ -34,6 +37,9 @@ export default function ShiftSlotDashboard({
   const [filter, setFilter] = useState('ALL');
   const [filterStoId, setFilterStoId] = useState('ALL');
   const [targetStoIds, setTargetStoIds] = useState(() => (stos.length === 1 ? [stos[0].id] : []));
+  const [stoDropdownOpen, setStoDropdownOpen] = useState(false);
+  const [stoSearchQuery, setStoSearchQuery] = useState('');
+  const stoDropdownRef = useRef(null);
   const [selectedShiftLabel, setSelectedShiftLabel] = useState('AUTO');
   const [startingShift, setStartingShift] = useState(false);
   const [togglingAuto, setTogglingAuto] = useState(false);
@@ -50,6 +56,24 @@ export default function ShiftSlotDashboard({
   }, []);
 
   useEffect(() => {
+    if (!stoDropdownOpen) return;
+    const handleOutside = (e) => {
+      if (stoDropdownRef.current && !stoDropdownRef.current.contains(e.target)) {
+        setStoDropdownOpen(false);
+      }
+    };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape') setStoDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [stoDropdownOpen]);
+
+  useEffect(() => {
     setTargetStoIds((prev) => {
       const validIds = new Set(stos.map((s) => s.id));
       const kept = prev.filter((id) => validIds.has(id));
@@ -60,6 +84,15 @@ export default function ShiftSlotDashboard({
 
   const selectedTargetStos = stos.filter((s) => targetStoIds.includes(s.id));
   const allTargetStosSelected = stos.length > 0 && selectedTargetStos.length === stos.length;
+  const filteredTargetStos = stos.filter((s) => {
+    const q = stoSearchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(s.code || '').toLowerCase().includes(q) ||
+      String(s.name || '').toLowerCase().includes(q) ||
+      String(s.region || '').toLowerCase().includes(q)
+    );
+  });
   const targetLabel =
     selectedTargetStos.length === 0
       ? 'Pilih STO'
@@ -68,6 +101,19 @@ export default function ShiftSlotDashboard({
         : allTargetStosSelected
           ? `Semua (${stos.length})`
           : `${selectedTargetStos.length} STO`;
+  const dropdownSummaryText =
+    stos.length === 0
+      ? 'Belum ada STO'
+      : selectedTargetStos.length === 0
+        ? `Pilih STO Tujuan (${stos.length} tersedia)`
+        : selectedTargetStos.length === 1
+          ? `${selectedTargetStos[0].code} — ${selectedTargetStos[0].name}`
+          : allTargetStosSelected
+            ? `Semua STO Terpilih (${stos.length})`
+            : `${selectedTargetStos.length} STO: ${selectedTargetStos
+                .slice(0, 3)
+                .map((s) => s.code)
+                .join(', ')}${selectedTargetStos.length > 3 ? ` +${selectedTargetStos.length - 3}` : ''}`;
 
   const handleToggleTargetSto = (stoId) => {
     setShiftNotice('');
@@ -256,9 +302,11 @@ export default function ShiftSlotDashboard({
   return (
     <div className="space-y-6">
       {/* Operational Hero Banner — Electric SIPAS Blue */}
-      <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-sky-700 via-sky-600 to-cyan-500 p-6 text-white shadow-lg shadow-sky-900/15">
-        <div className="pointer-events-none absolute -right-12 -top-12 h-56 w-56 rounded-full bg-white/15 blur-3xl" />
-        <div className="pointer-events-none absolute -bottom-16 left-1/3 h-48 w-48 rounded-full bg-amber-300/20 blur-3xl" />
+      <div className="relative rounded-3xl bg-gradient-to-br from-sky-700 via-sky-600 to-cyan-500 p-6 text-white shadow-lg shadow-sky-900/15">
+        <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-3xl">
+          <div className="absolute -right-12 -top-12 h-56 w-56 rounded-full bg-white/15 blur-3xl" />
+          <div className="absolute -bottom-16 left-1/3 h-48 w-48 rounded-full bg-amber-300/20 blur-3xl" />
+        </div>
 
         <div className="relative flex flex-col justify-between gap-6 lg:flex-row lg:items-center">
           <div className="space-y-2">
@@ -279,70 +327,116 @@ export default function ShiftSlotDashboard({
           <div className="flex flex-col gap-2.5 rounded-2xl border border-white/25 bg-white/15 p-4 backdrop-blur-xs sm:min-w-[360px]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-white">Kontrol Buka Shift</span>
-              {stos.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleToggleAllTargetStos}
-                  className={`cursor-pointer rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
-                    allTargetStosSelected
-                      ? 'bg-white text-sky-800 shadow-2xs'
-                      : 'border border-white/30 bg-sky-900/40 text-white hover:bg-sky-900/60'
-                  }`}
-                >
-                  {allTargetStosSelected ? `✓ Semua STO (${stos.length})` : `Pilih Semua STO (${stos.length})`}
-                </button>
-              )}
+              <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[10px] font-bold text-sky-50">
+                {selectedTargetStos.length}/{stos.length} STO
+              </span>
             </div>
 
-            <div className="space-y-1.5">
+            <div className="relative space-y-1" ref={stoDropdownRef}>
               <div className="flex items-center justify-between text-[10px] text-sky-100">
                 <span className="font-bold">
                   Pilihan STO ({selectedTargetStos.length}/{stos.length}):
                 </span>
                 {selectedTargetStos.length === 0 && stos.length > 0 && (
-                  <span className="font-semibold text-amber-200">Tap STO yang ingin dibuka</span>
+                  <span className="font-semibold text-amber-200">Pilih STO tujuan dulu</span>
                 )}
               </div>
-              {stos.length === 0 ? (
-                <div className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1.5 text-[10px] text-sky-100">
-                  Belum ada STO terdaftar.
-                </div>
-              ) : (
-                <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto py-0.5">
-                  {stos.map((s) => {
-                    const checked = targetStoIds.includes(s.id);
-                    return (
+              <button
+                type="button"
+                disabled={stos.length === 0}
+                onClick={() => setStoDropdownOpen((v) => !v)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-white/30 bg-sky-900/65 px-3 py-2 text-left text-xs font-semibold text-white transition hover:bg-sky-900/80 disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                <span className="truncate">{dropdownSummaryText}</span>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-sky-200 transition-transform ${
+                    stoDropdownOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {stoDropdownOpen && stos.length > 0 && (
+                <div className="absolute right-0 left-0 z-30 mt-1.5 overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-900 shadow-2xl">
+                  <div className="border-b border-slate-100 p-2">
+                    <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                      <Search className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                      <input
+                        type="text"
+                        value={stoSearchQuery}
+                        onChange={(e) => setStoSearchQuery(e.target.value)}
+                        placeholder="Cari kode / nama STO..."
+                        className="w-full bg-transparent text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none"
+                      />
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleToggleAllTargetStos}
+                          className="cursor-pointer rounded-lg bg-sky-50 px-2 py-1 font-bold text-sky-700 hover:bg-sky-100"
+                        >
+                          {allTargetStosSelected ? 'Hapus Semua' : `Pilih Semua (${stos.length})`}
+                        </button>
+                        {selectedTargetStos.length > 0 && !allTargetStosSelected && (
+                          <button
+                            type="button"
+                            onClick={() => setTargetStoIds([])}
+                            className="cursor-pointer rounded-lg border border-slate-200 px-2 py-1 font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
                       <button
-                        key={s.id}
                         type="button"
-                        onClick={() => handleToggleTargetSto(s.id)}
-                        title={`${s.code} — ${s.name} (${s.operation_mode})`}
-                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition active:scale-[0.97] ${
-                          checked
-                            ? 'bg-white text-sky-900 shadow-xs ring-2 ring-amber-300'
-                            : 'border border-white/30 bg-white/10 text-white hover:bg-white/20'
-                        }`}
+                        onClick={() => setStoDropdownOpen(false)}
+                        className="cursor-pointer rounded-lg bg-slate-900 px-2.5 py-1 font-bold text-white hover:bg-slate-700"
                       >
-                        <span
-                          className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border text-[9px] font-extrabold ${
-                            checked
-                              ? 'border-sky-700 bg-sky-700 text-white'
-                              : 'border-white/55 text-transparent'
-                          }`}
-                        >
-                          ✓
-                        </span>
-                        <span>{s.code}</span>
-                        <span
-                          className={`text-[9px] font-semibold ${
-                            checked ? 'text-sky-600' : 'text-sky-100/80'
-                          }`}
-                        >
-                          {s.operation_mode}
-                        </span>
+                        Selesai
                       </button>
-                    );
-                  })}
+                    </div>
+                  </div>
+
+                  <div className="max-h-56 divide-y divide-slate-100 overflow-y-auto p-1">
+                    {filteredTargetStos.length === 0 ? (
+                      <div className="px-3 py-4 text-center text-xs text-slate-400">
+                        STO tidak ditemukan.
+                      </div>
+                    ) : (
+                      filteredTargetStos.map((s) => {
+                        const checked = targetStoIds.includes(s.id);
+                        return (
+                          <button
+                            key={s.id}
+                            type="button"
+                            onClick={() => handleToggleTargetSto(s.id)}
+                            className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+                              checked ? 'bg-sky-50/90 text-sky-950' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition ${
+                                  checked
+                                    ? 'border-sky-600 bg-sky-600 text-white'
+                                    : 'border-slate-300 bg-white text-transparent'
+                                }`}
+                              >
+                                <Check className="h-3 w-3" />
+                              </span>
+                              <span className="shrink-0 rounded bg-sky-700 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                                {s.code}
+                              </span>
+                              <span className="truncate font-semibold text-slate-800">{s.name}</span>
+                            </div>
+                            <span className="shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {s.operation_mode}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               )}
             </div>
