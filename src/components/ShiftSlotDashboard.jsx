@@ -32,7 +32,8 @@ export default function ShiftSlotDashboard({
   role,
 }) {
   const [filter, setFilter] = useState('ALL');
-  const [selectedStoId, setSelectedStoId] = useState('ALL');
+  const [filterStoId, setFilterStoId] = useState('ALL');
+  const [targetStoIds, setTargetStoIds] = useState(() => (stos.length === 1 ? [stos[0].id] : []));
   const [selectedShiftLabel, setSelectedShiftLabel] = useState('AUTO');
   const [startingShift, setStartingShift] = useState(false);
   const [togglingAuto, setTogglingAuto] = useState(false);
@@ -47,6 +48,38 @@ export default function ShiftSlotDashboard({
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
+
+  useEffect(() => {
+    setTargetStoIds((prev) => {
+      const validIds = new Set(stos.map((s) => s.id));
+      const kept = prev.filter((id) => validIds.has(id));
+      if (kept.length > 0) return kept;
+      return stos.length === 1 ? [stos[0].id] : [];
+    });
+  }, [stos]);
+
+  const selectedTargetStos = stos.filter((s) => targetStoIds.includes(s.id));
+  const allTargetStosSelected = stos.length > 0 && selectedTargetStos.length === stos.length;
+  const targetLabel =
+    selectedTargetStos.length === 0
+      ? 'Pilih STO'
+      : selectedTargetStos.length === 1
+        ? selectedTargetStos[0].code
+        : allTargetStosSelected
+          ? `Semua (${stos.length})`
+          : `${selectedTargetStos.length} STO`;
+
+  const handleToggleTargetSto = (stoId) => {
+    setShiftNotice('');
+    setTargetStoIds((prev) =>
+      prev.includes(stoId) ? prev.filter((id) => id !== stoId) : [...prev, stoId]
+    );
+  };
+
+  const handleToggleAllTargetStos = () => {
+    setShiftNotice('');
+    setTargetStoIds((prev) => (prev.length === stos.length ? [] : stos.map((s) => s.id)));
+  };
 
   const openSlotsCount = slots.filter((s) => s.status === 'OPEN').length;
   const hijauCount = slots.filter((s) => s.status === 'HIJAU').length;
@@ -79,6 +112,10 @@ export default function ShiftSlotDashboard({
   };
 
   const handleStartShift = async (mode) => {
+    if (selectedTargetStos.length === 0) {
+      setShiftNotice('Pilih minimal 1 STO terlebih dahulu pada Pilihan STO di atas.');
+      return;
+    }
     setStartingShift(true);
     setShiftNotice('');
     try {
@@ -86,24 +123,30 @@ export default function ShiftSlotDashboard({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          sto_id: selectedStoId === 'ALL' ? null : Number(selectedStoId),
+          sto_ids: selectedTargetStos.map((s) => s.id),
           mode,
           ...(mode === 'single' && selectedShiftLabel !== 'AUTO' ? { slot_label: selectedShiftLabel } : {}),
         }),
       });
       const data = await res.json();
+      if (!res.ok) {
+        setShiftNotice(data.error || 'Gagal membuka slot shift.');
+        return;
+      }
       const createdCount = Array.isArray(data.createdSlotIds) ? data.createdSlotIds.length : 0;
       const skippedCount = Array.isArray(data.skippedDuplicates) ? data.skippedDuplicates.length : 0;
       if (createdCount > 0 && skippedCount > 0) {
-        setShiftNotice(`${createdCount} slot baru dibuka/dijadwalkan, ${skippedCount} slot sudah aktif (tidak didobel).`);
+        setShiftNotice(
+          `${createdCount} slot (${targetLabel}) dibuka/dijadwalkan, ${skippedCount} slot sudah aktif.`
+        );
       } else if (createdCount > 0) {
         setShiftNotice(
           mode === 'full_day'
-            ? `${createdCount} slot jadwal harian (07.00 / 15.00 / 23.00) disiapkan.`
-            : `${createdCount} slot patroli aktif dibuka (SLA 1 jam).`
+            ? `${createdCount} slot jadwal (${targetLabel}: 07.00 / 15.00 / 23.00) disiapkan.`
+            : `${createdCount} slot patroli aktif dibuka untuk ${targetLabel} (SLA 1 jam).`
         );
       } else if (skippedCount > 0) {
-        setShiftNotice('Slot untuk jam shift tersebut sudah berstatus OPEN hari ini (tidak dibuat duplikat).');
+        setShiftNotice(`Slot shift terpilih untuk ${targetLabel} sudah berstatus OPEN hari ini.`);
       }
       await onRefresh();
     } finally {
@@ -171,7 +214,7 @@ export default function ShiftSlotDashboard({
 
   const filteredSlots = slots.filter((s) => {
     if (filter !== 'ALL' && s.status !== filter) return false;
-    if (selectedStoId !== 'ALL' && Number(s.sto_id) !== Number(selectedStoId)) return false;
+    if (filterStoId !== 'ALL' && Number(s.sto_id) !== Number(filterStoId)) return false;
     return true;
   });
 
@@ -233,22 +276,77 @@ export default function ShiftSlotDashboard({
             </p>
           </div>
 
-          <div className="flex flex-col gap-2.5 rounded-2xl border border-white/25 bg-white/15 p-4 backdrop-blur-xs sm:min-w-[330px]">
+          <div className="flex flex-col gap-2.5 rounded-2xl border border-white/25 bg-white/15 p-4 backdrop-blur-xs sm:min-w-[360px]">
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-white">Kontrol Buka Shift</span>
-              <select
-                value={selectedStoId}
-                onChange={(e) => setSelectedStoId(e.target.value)}
-                className="rounded-lg border border-white/30 bg-sky-800/80 px-2.5 py-1 text-xs font-semibold text-white focus:outline-none"
-              >
-                <option value="ALL">Semua STO ({stos.length})</option>
-                {stos.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.code} ({s.operation_mode})
-                  </option>
-                ))}
-              </select>
+              {stos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllTargetStos}
+                  className={`cursor-pointer rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
+                    allTargetStosSelected
+                      ? 'bg-white text-sky-800 shadow-2xs'
+                      : 'border border-white/30 bg-sky-900/40 text-white hover:bg-sky-900/60'
+                  }`}
+                >
+                  {allTargetStosSelected ? `✓ Semua STO (${stos.length})` : `Pilih Semua STO (${stos.length})`}
+                </button>
+              )}
             </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] text-sky-100">
+                <span className="font-bold">
+                  Pilihan STO ({selectedTargetStos.length}/{stos.length}):
+                </span>
+                {selectedTargetStos.length === 0 && stos.length > 0 && (
+                  <span className="font-semibold text-amber-200">Tap STO yang ingin dibuka</span>
+                )}
+              </div>
+              {stos.length === 0 ? (
+                <div className="rounded-lg border border-white/20 bg-white/10 px-2.5 py-1.5 text-[10px] text-sky-100">
+                  Belum ada STO terdaftar.
+                </div>
+              ) : (
+                <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto py-0.5">
+                  {stos.map((s) => {
+                    const checked = targetStoIds.includes(s.id);
+                    return (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => handleToggleTargetSto(s.id)}
+                        title={`${s.code} — ${s.name} (${s.operation_mode})`}
+                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold transition active:scale-[0.97] ${
+                          checked
+                            ? 'bg-white text-sky-900 shadow-xs ring-2 ring-amber-300'
+                            : 'border border-white/30 bg-white/10 text-white hover:bg-white/20'
+                        }`}
+                      >
+                        <span
+                          className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border text-[9px] font-extrabold ${
+                            checked
+                              ? 'border-sky-700 bg-sky-700 text-white'
+                              : 'border-white/55 text-transparent'
+                          }`}
+                        >
+                          ✓
+                        </span>
+                        <span>{s.code}</span>
+                        <span
+                          className={`text-[9px] font-semibold ${
+                            checked ? 'text-sky-600' : 'text-sky-100/80'
+                          }`}
+                        >
+                          {s.operation_mode}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[10px] font-bold text-sky-100 mr-0.5">Jam Shift:</span>
               <button
@@ -280,20 +378,26 @@ export default function ShiftSlotDashboard({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                disabled={startingShift || stos.length === 0}
+                disabled={startingShift || stos.length === 0 || selectedTargetStos.length === 0}
                 onClick={() => handleStartShift('single')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-sky-800 shadow-xs transition hover:bg-sky-50 disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-2 text-xs font-bold text-sky-800 shadow-xs transition hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-55"
               >
-                <Play className="h-3.5 w-3.5" /> Buka 1 Slot
+                <Play className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {selectedTargetStos.length > 0 ? `Buka (${targetLabel})` : 'Buka 1 Slot'}
+                </span>
               </button>
               <button
                 type="button"
-                disabled={startingShift || stos.length === 0}
+                disabled={startingShift || stos.length === 0 || selectedTargetStos.length === 0}
                 onClick={() => handleStartShift('full_day')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 shadow-xs transition hover:bg-amber-300 disabled:opacity-50"
+                className="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 shadow-xs transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:opacity-55"
                 title="Jadwalkan seluruh shift hari ini (07.00, 15.00, 23.00 WIB sesuai waktunya)"
               >
-                <PlusCircle className="h-3.5 w-3.5" /> Jadwal 3 Shift
+                <PlusCircle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  {selectedTargetStos.length > 0 ? `3 Shift (${targetLabel})` : 'Jadwal 3 Shift'}
+                </span>
               </button>
             </div>
             <div className="flex items-center justify-between gap-2 pt-0.5 text-[10px] text-sky-50">
@@ -413,9 +517,24 @@ export default function ShiftSlotDashboard({
                 </button>
               ))}
             </div>
-            <span className="hidden text-xs text-slate-500 sm:inline">
-              Peran: <strong className="text-slate-800">{role}</strong>
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={filterStoId}
+                onChange={(e) => setFilterStoId(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs focus:outline-none"
+                title="Filter daftar slot berdasarkan STO"
+              >
+                <option value="ALL">Filter: Semua STO</option>
+                {stos.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    Filter: {s.code} ({s.name})
+                  </option>
+                ))}
+              </select>
+              <span className="hidden text-xs text-slate-500 sm:inline">
+                Peran: <strong className="text-slate-800">{role}</strong>
+              </span>
+            </div>
           </div>
 
           {/* Slot Cards */}
@@ -427,7 +546,7 @@ export default function ShiftSlotDashboard({
               <p className="mx-auto mt-1.5 max-w-md text-xs text-slate-500">
                 {stos.length === 0
                   ? 'Tambahkan data STO terlebih dahulu di menu Master STO & Titik, lalu buka shift/slot patroli.'
-                  : 'Klik "Buka 1 Slot" atau "Shift Penuh" di banner atas untuk memulai slot patroli baru.'}
+                  : 'Pilih STO di panel Kontrol Buka Shift atas, lalu klik tombol Buka Slot atau Jadwal 3 Shift.'}
               </p>
               {stos.length === 0 && onOpenMaster && (
                 <button

@@ -614,10 +614,22 @@ function getDefaultWibShiftLabel(operationMode) {
 }
 
 app.post('/api/slots/start-shift', async (req, res) => {
-  const { sto_id, mode = 'single', slot_label, allowDuplicate = false } = req.body || {};
-  const stos = sto_id
-    ? db.prepare('SELECT * FROM stos WHERE id = ?').all(Number(sto_id))
-    : db.prepare('SELECT * FROM stos').all();
+  const { sto_id, sto_ids, mode = 'single', slot_label, allowDuplicate = false } = req.body || {};
+  let stos = [];
+  if (Array.isArray(sto_ids)) {
+    const cleanIds = [...new Set(sto_ids.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0))];
+    if (cleanIds.length === 0) {
+      return res.status(400).json({ error: 'Pilih minimal 1 STO terlebih dahulu.' });
+    }
+    const placeholders = cleanIds.map(() => '?').join(',');
+    stos = db
+      .prepare(`SELECT * FROM stos WHERE id IN (${placeholders}) ORDER BY code ASC`)
+      .all(...cleanIds);
+  } else if (sto_id) {
+    stos = db.prepare('SELECT * FROM stos WHERE id = ?').all(Number(sto_id));
+  } else {
+    stos = db.prepare('SELECT * FROM stos ORDER BY code ASC').all();
+  }
 
   if (stos.length === 0) return res.status(404).json({ error: 'STO tidak ditemukan' });
 

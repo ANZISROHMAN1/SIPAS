@@ -487,6 +487,19 @@ try {
   assert.ok(savedSettings.data.telegramStatus.maskedToken.includes('123456'));
 
   console.log('11. Systematic Checks: No-Duplicate Shifts, Sync API, Cron Sweep & Log Cleanup...');
+  const emptyStoIds = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ sto_ids: [], mode: 'single' }),
+  });
+  assert.equal(emptyStoIds.status, 400);
+
+  const selectedSingleSto = await api('/api/slots/start-shift', {
+    method: 'POST',
+    body: JSON.stringify({ sto_ids: [stoDpk.id], mode: 'single', slot_label: 'Shift Sore (15:00)' }),
+  });
+  assert.equal(selectedSingleSto.status, 201);
+  assert.equal(selectedSingleSto.data.createdSlotIds.length, 1);
+
   const dupSingle = await api('/api/slots/start-shift', {
     method: 'POST',
     body: JSON.stringify({ sto_id: stoDpk.id, mode: 'single', slot_label: 'Shift Malam (23:00)' }),
