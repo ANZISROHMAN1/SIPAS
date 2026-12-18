@@ -151,6 +151,19 @@ export function initSchema() {
       subscribed_at TEXT NOT NULL,
       last_seen_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS unit_users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      unit_name TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('Petugas Lapangan', 'Korlap', 'Tim OM', 'Admin STO')),
+      sto_code TEXT NOT NULL DEFAULT 'ALL',
+      full_name TEXT NOT NULL,
+      telegram_id TEXT NOT NULL DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
   `);
 
   // Idempotent migrations for existing local SQLite databases

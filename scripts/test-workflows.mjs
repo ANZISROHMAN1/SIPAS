@@ -40,8 +40,8 @@ async function waitReady() {
 
 async function api(urlPath, options = {}) {
   const res = await fetch(`${baseUrl}${urlPath}`, {
-    headers: { 'Content-Type': 'application/json' },
     ...options,
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
   });
   const data = await res.json();
   return { status: res.status, ok: res.ok, data };
@@ -550,7 +550,106 @@ try {
   assert.equal(cleanLogs.data.ok, true);
   assert.ok(cleanLogs.data.deleted >= 1);
 
-  console.log('ALL 11 END-TO-END SYSTEMATIC FLOWCHART & TELEGRAM CHECKS PASSED!');
+  console.log('12. Per-Unit Login, PIC Profile, Akun_Unit & Auto-Tag PIC + Korlap Telegram...');
+  const pubStos = await api('/api/auth/public-stos');
+  assert.equal(pubStos.status, 200);
+  assert.ok(pubStos.data.stos.some((s) => s.code === stoDpk.code));
+
+  const adminLogin = await api('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: 'admin', password: '123456', remember: true }),
+  });
+  assert.equal(adminLogin.status, 200);
+  assert.ok(adminLogin.data.token);
+  assert.equal(adminLogin.data.user.role, 'Admin STO');
+
+  const createKorlapUser = await api('/api/users', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${adminLogin.data.token}` },
+    body: JSON.stringify({
+      username: 'korlap_dpk',
+      password: 'secret99',
+      unit_name: 'Unit Korlap Depok',
+      role: 'Korlap',
+      sto_code: stoDpk.code,
+      full_name: 'Korlap Depok Baru',
+      telegram_id: '@korlap_dpk_tg',
+    }),
+  });
+  assert.equal(createKorlapUser.status, 201);
+  assert.equal(createKorlapUser.data.user.telegram_id, '@korlap_dpk_tg');
+
+  const regUnit = await api('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: 'unit_dpk_01',
+      password: 'patrol123',
+      unit_name: 'Unit Patroli Depok',
+      role: 'Petugas Lapangan',
+      sto_code: stoDpk.code,
+      full_name: 'Andi Patroli',
+      telegram_id: '@andi_patroli',
+    }),
+  });
+  assert.equal(regUnit.status, 201);
+  assert.ok(regUnit.data.token);
+
+  const meRes = await api('/api/auth/me', {
+    headers: { Authorization: `Bearer ${regUnit.data.token}` },
+  });
+  assert.equal(meRes.status, 200);
+  assert.equal(meRes.data.user.full_name, 'Andi Patroli');
+  assert.equal(meRes.data.user.sto_code, stoDpk.code);
+
+  const profRes = await api('/api/auth/profile', {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${regUnit.data.token}` },
+    body: JSON.stringify({ telegram_id: '@andi_patroli_v2' }),
+  });
+  assert.equal(profRes.status, 200);
+  assert.equal(profRes.data.user.telegram_id, '@andi_patroli_v2');
+  const unitToken = profRes.data.token;
+
+  const authSlotId = selectedSingleSto.data.createdSlotIds[0];
+  const authSlotDetail = await api(`/api/slots/${authSlotId}`);
+  assert.equal(authSlotDetail.status, 200);
+  const dpkPoints = authSlotDetail.data.points;
+  assert.ok(dpkPoints.length > 0);
+
+  const authSubmit = await api(`/api/slots/${authSlotId}/submit`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${unitToken}` },
+    body: JSON.stringify({
+      officer_name: 'Andi Patroli',
+      gps: { lat: stoDpk.lat, lng: stoDpk.lng, accuracy: 9, isMocked: false },
+      notes: 'Patroli shift sore per unit',
+      groundingItems: dpkPoints.map((p) => ({
+        point_id: p.id,
+        point_type: p.type,
+        point_name: p.name,
+        location_room: p.location_room,
+        status: 'ada',
+        notes: 'Normal',
+        photoDataUrl: SAMPLE_PHOTO,
+      })),
+      solarHarian: { status: 'ada', notes: 'Normal', photoDataUrl: SAMPLE_PHOTO },
+      solarBulanan: { status: 'ada', notes: 'Normal', photoDataUrl: SAMPLE_PHOTO },
+    }),
+  });
+  assert.equal(authSubmit.status, 200);
+  assert.equal(authSubmit.data.slotStatus, 'HIJAU');
+
+  const dashAfterAuth = await api('/api/dashboard');
+  const latestUnitLog = dashAfterAuth.data.telegramLogs.find(
+    (l) => l.slot_id === authSlotId && l.event_type === 'PATROLI_SELESAI'
+  );
+  assert.ok(latestUnitLog);
+  assert.ok(latestUnitLog.message_text.includes('Unit: Unit Patroli Depok'));
+  assert.ok(latestUnitLog.message_text.includes('Tag PIC / Petugas: Andi Patroli (@andi_patroli_v2)'));
+  assert.ok(latestUnitLog.message_text.includes('@korlap_dpk_tg'));
+  assert.ok(dashAfterAuth.data.unitUsers.some((u) => u.username === 'unit_dpk_01'));
+
+  console.log('ALL 12 END-TO-END SYSTEMATIC FLOWCHART, UNIT LOGIN & TELEGRAM CHECKS PASSED!');
 } finally {
   serverProc.kill('SIGTERM');
   fs.rmSync(tmpDataDir, { recursive: true, force: true });

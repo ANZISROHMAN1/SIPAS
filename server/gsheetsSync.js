@@ -138,6 +138,18 @@ export const SHEET_HEADERS = {
     'subscribed_at',
     'last_seen_at',
   ],
+  Akun_Unit: [
+    'id',
+    'username',
+    'unit_name',
+    'role',
+    'sto_code',
+    'full_name',
+    'telegram_id',
+    'password_hash',
+    'active',
+    'created_at',
+  ],
 };
 
 function getSettings() {
@@ -249,6 +261,7 @@ function buildSnapshotTables() {
     )
     .all();
   const subscribers = db.prepare('SELECT * FROM bot_subscribers ORDER BY id ASC').all();
+  const unitUsers = db.prepare('SELECT * FROM unit_users ORDER BY id ASC').all();
 
   const val = (v) => (v === null || v === undefined ? '' : String(v));
   const safeCellPhoto = (p) => {
@@ -406,6 +419,21 @@ function buildSnapshotTables() {
         r.active ? 'YA' : 'TIDAK',
         val(r.subscribed_at),
         val(r.last_seen_at),
+      ]),
+    ],
+    Akun_Unit: [
+      SHEET_HEADERS.Akun_Unit,
+      ...unitUsers.map((r) => [
+        val(r.id),
+        val(r.username),
+        val(r.unit_name),
+        val(r.role),
+        val(r.sto_code),
+        val(r.full_name),
+        val(r.telegram_id),
+        val(r.password_hash),
+        r.active ? 'YA' : 'TIDAK',
+        val(r.created_at),
       ]),
     ],
   };
@@ -754,6 +782,7 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
   let telegramLogRows = [];
   let securityLogRows = [];
   let subscriberRows = [];
+  let unitUserRows = [];
   let sourceMode = 'PUBLIC_CSV';
 
   if (webhookUrl) {
@@ -774,6 +803,10 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
         telegramLogRows = allJson.telegramLogRows || [];
         securityLogRows = allJson.securityLogRows || [];
         subscriberRows = allJson.subscriberRows || [];
+        unitUserRows =
+          Array.isArray(allJson.unitUserRows)
+            ? allJson.unitUserRows
+            : await tryFetchSecondarySheetRows(spreadsheetId, 'Akun_Unit');
         sourceMode = act === 'pullLite' ? 'APPS_SCRIPT_LITE' : 'APPS_SCRIPT_FULL';
         pulledAll = true;
         break;
@@ -792,13 +825,14 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
       ptRows = data.pointRows || [];
       sourceMode = 'APPS_SCRIPT';
 
-      const [sRows, dRows, fRows, tRows, secRows, subRows] = await Promise.all([
+      const [sRows, dRows, fRows, tRows, secRows, subRows, userRows] = await Promise.all([
         tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
         skipDetails ? Promise.resolve([]) : tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Temuan_OM'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Bot_Subscribers'),
+        tryFetchSecondarySheetRows(spreadsheetId, 'Akun_Unit'),
       ]);
       slotRows = sRows;
       detailRows = dRows;
@@ -806,10 +840,11 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
       telegramLogRows = tRows;
       securityLogRows = secRows;
       subscriberRows = subRows;
+      unitUserRows = userRows;
     }
   } else {
     stoRows = await fetchSheetCsvRows(spreadsheetId, 'Master_STO');
-    const [pRows, sRows, dRows, fRows, tRows, secRows, subRows] = await Promise.all([
+    const [pRows, sRows, dRows, fRows, tRows, secRows, subRows, userRows] = await Promise.all([
       tryFetchSecondarySheetRows(spreadsheetId, 'Titik_Referensi'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
       skipDetails ? Promise.resolve([]) : tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
@@ -817,6 +852,7 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
       tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Bot_Subscribers'),
+      tryFetchSecondarySheetRows(spreadsheetId, 'Akun_Unit'),
     ]);
     ptRows = pRows;
     slotRows = sRows;
@@ -825,6 +861,42 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
     telegramLogRows = tRows;
     securityLogRows = secRows;
     subscriberRows = subRows;
+    unitUserRows = userRows;
+  }
+
+  let importedUsers = 0;
+  if (unitUserRows.length >= 2) {
+    const uH = unitUserRows[0].map((h) => String(h).trim().toLowerCase());
+    const uIdx = (n) => uH.indexOf(n);
+    const validRoles = new Set(['Petugas Lapangan', 'Korlap', 'Tim OM', 'Admin STO']);
+    const fallbackNow = new Date().toISOString();
+    for (const row of unitUserRows.slice(1)) {
+      const username = String(row[uIdx('username')] || '').trim().toLowerCase();
+      const passwordHash = String(row[uIdx('password_hash')] || '').trim();
+      const fullName = String(row[uIdx('full_name')] || '').trim();
+      if (!username || !passwordHash || !fullName) continue;
+      const unitName = String(row[uIdx('unit_name')] || 'Petugas Lapangan').trim();
+      const rawRole = String(row[uIdx('role')] || 'Petugas Lapangan').trim();
+      const role = validRoles.has(rawRole) ? rawRole : 'Petugas Lapangan';
+      const stoCode = String(row[uIdx('sto_code')] || 'ALL').trim().toUpperCase() || 'ALL';
+      const telegramId = String(row[uIdx('telegram_id')] || '').trim();
+      const active = parseBoolCell(row[uIdx('active')]) ? 1 : 0;
+      const createdAt = toIsoStringOrEmpty(row[uIdx('created_at')]) || fallbackNow;
+
+      db.prepare(
+        `INSERT INTO unit_users (username, password_hash, unit_name, role, sto_code, full_name, telegram_id, active, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(username) DO UPDATE SET
+           password_hash = excluded.password_hash,
+           unit_name = excluded.unit_name,
+           role = excluded.role,
+           sto_code = excluded.sto_code,
+           full_name = excluded.full_name,
+           telegram_id = excluded.telegram_id,
+           active = excluded.active`
+      ).run(username, passwordHash, unitName, role, stoCode, fullName, telegramId, active, createdAt);
+      importedUsers++;
+    }
   }
 
   let importedSubscribers = 0;
@@ -1319,6 +1391,7 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
     importedFindings,
     importedTelegramLogs,
     importedSubscribers,
+    importedUsers,
     spreadsheetId,
   };
 }

@@ -24,10 +24,22 @@ import {
   handleTelegramUpdate,
   listBotSubscribers,
   pollTelegramUpdatesOnce,
+  resolveUnitPicMention,
   sendTelegramTestMessage,
   setupTelegramBot,
   webhookUpdateNeedsDbHydration,
 } from './telegram.js';
+import {
+  VALID_UNIT_ROLES,
+  extractBearerToken,
+  hashPassword,
+  normalizeUsername,
+  sanitizeUnitUser,
+  seedDefaultUnitUsers,
+  signAuthToken,
+  verifyAuthToken,
+  verifyPassword,
+} from './auth.js';
 import {
   syncAllToGoogleSheet,
   pullMasterFromGoogleSheet,
@@ -45,6 +57,7 @@ import {
 ensureDirectories();
 initSchema();
 seedInitialData();
+seedDefaultUnitUsers();
 
 const app = express();
 app.use(cors());
@@ -52,6 +65,7 @@ app.use(express.json({ limit: '25mb' }));
 app.use('/uploads', express.static(UPLOADS_DIR));
 
 app.use('/api', async (req, _res, next) => {
+  req.sipasUser = verifyAuthToken(extractBearerToken(req));
   if (req.path === '/health' || req.path === '/telegram/webhook') return next();
   await ensureHydratedFromGoogleSheet();
   next();
@@ -204,7 +218,12 @@ async function runSweepSlaAndReminders() {
       ).run(slot.id);
       changedTables.add('Patrol_Slots');
       changedTables.add('Log_Telegram');
-      const korlapTag = formatKorlapMention(slot.korlap_name);
+      const picTag = resolveUnitPicMention({
+        displayName: slot.officer_name || slot.assigned_officer,
+        stoCode: slot.sto_code,
+        role: 'Petugas Lapangan',
+      });
+      const korlapTag = formatKorlapMention(slot.korlap_name, 'KORLAP', slot.sto_code);
 
       await dispatchTelegramNotification({
         recipientRole: 'KORLAP',
@@ -215,7 +234,7 @@ async function runSweepSlaAndReminders() {
           `⚠️ *SLOT PATROLI TERLEWAT — INFO KORLAP*\n` +
           `STO: ${slot.sto_code} (${slot.sto_name})\n` +
           `Slot: #${slot.id} • ${slot.slot_label}\n` +
-          `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Tag PIC: ${picTag}\n` +
           `Tag Korlap: ${korlapTag}\n` +
           `Batas SLA: ${formatWibTime(slot.deadline_at)}\n` +
           `Status: Tidak submit dalam 1 jam (Reminder terkirim: ${slot.reminder_count}/2).`,
@@ -225,7 +244,12 @@ async function runSweepSlaAndReminders() {
 
     if (elapsedMins >= rem2Mins && slot.reminder_count < 2) {
       const remaining = Math.max(1, Math.round((deadlineMs - now.getTime()) / 60000));
-      const korlapTag = formatKorlapMention(slot.korlap_name);
+      const picTag = resolveUnitPicMention({
+        displayName: slot.officer_name || slot.assigned_officer,
+        stoCode: slot.sto_code,
+        role: 'Petugas Lapangan',
+      });
+      const korlapTag = formatKorlapMention(slot.korlap_name, 'KORLAP', slot.sto_code);
       db.prepare(`UPDATE patrol_slots SET reminder_count = 2, last_reminder_at = ? WHERE id = ?`).run(
         nowIso,
         slot.id
@@ -241,14 +265,19 @@ async function runSweepSlaAndReminders() {
           `⏰ *REMINDER 2/2 (TERAKHIR) PATROLI STO*\n` +
           `STO: ${slot.sto_code} (${slot.sto_name})\n` +
           `Slot: #${slot.id} • ${slot.slot_label}\n` +
-          `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Tag PIC: ${picTag}\n` +
           `Tag Korlap: ${korlapTag}\n` +
           `Batas SLA: ${formatWibTime(slot.deadline_at)}\n` +
           `Sisa waktu SLA: ±${remaining} menit sebelum slot ditandai TERLEWAT.`,
       });
     } else if (elapsedMins >= rem1Mins && slot.reminder_count < 1) {
       const remaining = Math.max(1, Math.round((deadlineMs - now.getTime()) / 60000));
-      const korlapTag = formatKorlapMention(slot.korlap_name);
+      const picTag = resolveUnitPicMention({
+        displayName: slot.officer_name || slot.assigned_officer,
+        stoCode: slot.sto_code,
+        role: 'Petugas Lapangan',
+      });
+      const korlapTag = formatKorlapMention(slot.korlap_name, 'KORLAP', slot.sto_code);
       db.prepare(`UPDATE patrol_slots SET reminder_count = 1, last_reminder_at = ? WHERE id = ?`).run(
         nowIso,
         slot.id
@@ -264,7 +293,7 @@ async function runSweepSlaAndReminders() {
           `🔔 *REMINDER 1/2 PATROLI STO*\n` +
           `STO: ${slot.sto_code} (${slot.sto_name})\n` +
           `Slot: #${slot.id} • ${slot.slot_label}\n` +
-          `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Tag PIC: ${picTag}\n` +
           `Tag Korlap: ${korlapTag}\n` +
           `Batas SLA: ${formatWibTime(slot.deadline_at)}\n` +
           `Sisa waktu SLA: ±${remaining} menit.`,
@@ -296,14 +325,18 @@ async function sendFindingReminderNotification(finding, { reason = 'AUTO_SLA' } 
 
   const openMinutes = Math.max(1, Math.round((Date.now() - new Date(finding.reported_at).getTime()) / 60000));
   const photos = JSON.parse(finding.photos_json || '[]');
-  const korlapTag = formatKorlapMention(finding.korlap_name);
+  const picTag = resolveUnitPicMention({
+    displayName: finding.reported_by,
+    stoCode: finding.sto_code,
+  });
+  const korlapTag = formatKorlapMention(finding.korlap_name, 'KORLAP', finding.sto_code);
   const triggerLabel = reason === 'MANUAL' ? 'MANUAL TIM / KORLAP' : `OTOMATIS #${nextCount}`;
   const messageText =
     `⏰ *REMINDER TEMUAN BELUM DITUTUP (${triggerLabel})*\n` +
     `Kode: ${finding.code}\n` +
     `STO: ${finding.sto_code} (${finding.sto_name})\n` +
     `Status Saat Ini: ${finding.status.replace(/_/g, ' ')} • Urgensi: ${(finding.urgency || 'normal').toUpperCase()}\n` +
-    `Pelapor: ${finding.reported_by}\n` +
+    `Tag PIC / Pelapor: ${picTag}\n` +
     `Tag Korlap: ${korlapTag}\n` +
     `Durasi Terbuka: ±${openMinutes} menit (sejak ${formatWibTime(finding.reported_at)})\n` +
     `Judul: ${finding.title}\n` +
@@ -443,6 +476,10 @@ function buildDashboardPayload() {
 
   const { settings, telegramStatus } = buildSanitizedSettingsResponse();
   const subscribers = listBotSubscribers();
+  const unitUsers = db
+    .prepare('SELECT * FROM unit_users ORDER BY sto_code ASC, role ASC, full_name ASC')
+    .all()
+    .map(sanitizeUnitUser);
 
   return {
     serverTime: new Date().toISOString(),
@@ -455,8 +492,211 @@ function buildDashboardPayload() {
     settings,
     telegramStatus,
     subscribers,
+    unitUsers,
   };
 }
+
+// --- Unit Auth & Account Management ---
+app.get('/api/auth/public-stos', (_req, res) => {
+  const stos = db.prepare('SELECT id, code, name, region, operation_mode FROM stos ORDER BY code ASC').all();
+  const customCount = db
+    .prepare("SELECT COUNT(*) AS c FROM unit_users WHERE username != 'admin'")
+    .get().c;
+  res.json({ stos, hasCustomUsers: customCount > 0 });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = String(req.body?.password || '');
+  const remember = req.body?.remember !== false;
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Username dan password / PIN wajib diisi.' });
+  }
+  const user = db.prepare('SELECT * FROM unit_users WHERE username = ?').get(username);
+  if (!user || !verifyPassword(password, user.password_hash)) {
+    return res.status(401).json({ error: 'Username atau password/PIN salah.' });
+  }
+  if (!user.active) {
+    return res.status(403).json({ error: 'Akun unit ini sedang dinonaktifkan oleh Admin.' });
+  }
+  const token = signAuthToken(user, { remember });
+  res.json({ ok: true, token, user: sanitizeUnitUser(user) });
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  const password = String(req.body?.password || '');
+  const unitName = String(req.body?.unit_name || '').trim();
+  const requestedRole = String(req.body?.role || 'Petugas Lapangan').trim();
+  const role = ['Petugas Lapangan', 'Korlap', 'Tim OM'].includes(requestedRole)
+    ? requestedRole
+    : 'Petugas Lapangan';
+  const stoCode = String(req.body?.sto_code || 'ALL').trim().toUpperCase() || 'ALL';
+  const fullName = String(req.body?.full_name || '').trim();
+  const telegramId = String(req.body?.telegram_id || '').trim();
+  const remember = req.body?.remember !== false;
+
+  if (!username || !/^[a-z0-9._-]{3,32}$/.test(username)) {
+    return res.status(400).json({
+      error: 'Username minimal 3 karakter (hanya huruf, angka, titik, _ atau -).',
+    });
+  }
+  if (password.length < 4) {
+    return res.status(400).json({ error: 'Password / PIN minimal 4 karakter.' });
+  }
+  if (!unitName || !fullName) {
+    return res.status(400).json({ error: 'Nama Unit dan Nama Lengkap PIC wajib diisi.' });
+  }
+
+  const existing = db.prepare('SELECT id FROM unit_users WHERE username = ?').get(username);
+  if (existing) {
+    return res.status(409).json({ error: `Username "${username}" sudah terdaftar.` });
+  }
+
+  const nowIso = new Date().toISOString();
+  const info = db
+    .prepare(
+      `INSERT INTO unit_users (username, password_hash, unit_name, role, sto_code, full_name, telegram_id, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+    )
+    .run(username, hashPassword(password), unitName, role, stoCode, fullName, telegramId, nowIso);
+
+  const created = db.prepare('SELECT * FROM unit_users WHERE id = ?').get(Number(info.lastInsertRowid));
+  await flushOrQueueSheetSync(['Akun_Unit']);
+  const token = signAuthToken(created, { remember });
+  res.status(201).json({ ok: true, token, user: sanitizeUnitUser(created) });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  if (!req.sipasUser) {
+    return res.status(401).json({ error: 'Sesi login belum aktif atau sudah berakhir.' });
+  }
+  res.json({ ok: true, user: req.sipasUser });
+});
+
+app.patch('/api/auth/profile', async (req, res) => {
+  if (!req.sipasUser?.username) {
+    return res.status(401).json({ error: 'Silakan login terlebih dahulu.' });
+  }
+  const existing = db.prepare('SELECT * FROM unit_users WHERE username = ?').get(req.sipasUser.username);
+  if (!existing) {
+    return res.status(404).json({ error: 'Akun unit tidak ditemukan.' });
+  }
+  const nextUnit = String(req.body?.unit_name ?? existing.unit_name).trim() || existing.unit_name;
+  const nextSto = String(req.body?.sto_code ?? existing.sto_code).trim().toUpperCase() || existing.sto_code;
+  const nextName = String(req.body?.full_name ?? existing.full_name).trim() || existing.full_name;
+  const nextTg = String(req.body?.telegram_id ?? existing.telegram_id).trim();
+  const newPass = String(req.body?.password || '').trim();
+  const nextHash = newPass ? hashPassword(newPass) : existing.password_hash;
+  if (newPass && newPass.length < 4) {
+    return res.status(400).json({ error: 'Password baru minimal 4 karakter.' });
+  }
+
+  db.prepare(
+    `UPDATE unit_users SET unit_name = ?, sto_code = ?, full_name = ?, telegram_id = ?, password_hash = ? WHERE id = ?`
+  ).run(nextUnit, nextSto, nextName, nextTg, nextHash, existing.id);
+
+  const updated = db.prepare('SELECT * FROM unit_users WHERE id = ?').get(existing.id);
+  await flushOrQueueSheetSync(['Akun_Unit']);
+  const token = signAuthToken(updated, { remember: true });
+  res.json({ ok: true, token, user: sanitizeUnitUser(updated) });
+});
+
+app.get('/api/users', (_req, res) => {
+  const users = db
+    .prepare('SELECT * FROM unit_users ORDER BY sto_code ASC, role ASC, full_name ASC')
+    .all()
+    .map(sanitizeUnitUser);
+  res.json({ users });
+});
+
+app.post('/api/users', async (req, res) => {
+  if (req.sipasUser && req.sipasUser.role !== 'Admin STO') {
+    return res.status(403).json({ error: 'Hanya Admin STO yang dapat menambah akun unit.' });
+  }
+  const username = normalizeUsername(req.body?.username);
+  const password = String(req.body?.password || '');
+  const unitName = String(req.body?.unit_name || '').trim();
+  const role = VALID_UNIT_ROLES.includes(req.body?.role) ? req.body.role : 'Petugas Lapangan';
+  const stoCode = String(req.body?.sto_code || 'ALL').trim().toUpperCase() || 'ALL';
+  const fullName = String(req.body?.full_name || '').trim();
+  const telegramId = String(req.body?.telegram_id || '').trim();
+
+  if (!username || !/^[a-z0-9._-]{3,32}$/.test(username)) {
+    return res.status(400).json({ error: 'Username minimal 3 karakter (huruf/angka/._-).' });
+  }
+  if (password.length < 4) {
+    return res.status(400).json({ error: 'Password / PIN minimal 4 karakter.' });
+  }
+  if (!unitName || !fullName) {
+    return res.status(400).json({ error: 'Nama Unit dan Nama Lengkap PIC wajib diisi.' });
+  }
+  if (db.prepare('SELECT id FROM unit_users WHERE username = ?').get(username)) {
+    return res.status(409).json({ error: `Username "${username}" sudah digunakan.` });
+  }
+
+  const info = db
+    .prepare(
+      `INSERT INTO unit_users (username, password_hash, unit_name, role, sto_code, full_name, telegram_id, active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`
+    )
+    .run(username, hashPassword(password), unitName, role, stoCode, fullName, telegramId, new Date().toISOString());
+
+  const user = sanitizeUnitUser(
+    db.prepare('SELECT * FROM unit_users WHERE id = ?').get(Number(info.lastInsertRowid))
+  );
+  await flushOrQueueSheetSync(['Akun_Unit']);
+  res.status(201).json({ user });
+});
+
+app.patch('/api/users/:id', async (req, res) => {
+  if (req.sipasUser && req.sipasUser.role !== 'Admin STO') {
+    return res.status(403).json({ error: 'Hanya Admin STO yang dapat mengubah akun unit.' });
+  }
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM unit_users WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Akun unit tidak ditemukan.' });
+
+  const unitName = String(req.body?.unit_name ?? existing.unit_name).trim() || existing.unit_name;
+  const role = req.body?.role && VALID_UNIT_ROLES.includes(req.body.role) ? req.body.role : existing.role;
+  const stoCode = String(req.body?.sto_code ?? existing.sto_code).trim().toUpperCase() || existing.sto_code;
+  const fullName = String(req.body?.full_name ?? existing.full_name).trim() || existing.full_name;
+  const telegramId = String(req.body?.telegram_id ?? existing.telegram_id).trim();
+  const active = req.body?.active !== undefined ? (req.body.active ? 1 : 0) : existing.active;
+  const newPassword = String(req.body?.password || '').trim();
+  if (newPassword && newPassword.length < 4) {
+    return res.status(400).json({ error: 'Password baru minimal 4 karakter.' });
+  }
+  const passwordHash = newPassword ? hashPassword(newPassword) : existing.password_hash;
+
+  db.prepare(
+    `UPDATE unit_users SET unit_name = ?, role = ?, sto_code = ?, full_name = ?, telegram_id = ?, active = ?, password_hash = ? WHERE id = ?`
+  ).run(unitName, role, stoCode, fullName, telegramId, active, passwordHash, id);
+
+  const updated = sanitizeUnitUser(db.prepare('SELECT * FROM unit_users WHERE id = ?').get(id));
+  await flushOrQueueSheetSync(['Akun_Unit']);
+  res.json({ user: updated });
+});
+
+app.delete('/api/users/:id', async (req, res) => {
+  if (req.sipasUser && req.sipasUser.role !== 'Admin STO') {
+    return res.status(403).json({ error: 'Hanya Admin STO yang dapat menghapus akun unit.' });
+  }
+  const id = Number(req.params.id);
+  const target = db.prepare('SELECT * FROM unit_users WHERE id = ?').get(id);
+  if (!target) return res.status(404).json({ error: 'Akun unit tidak ditemukan.' });
+  if (target.role === 'Admin STO') {
+    const adminCount = db
+      .prepare("SELECT COUNT(*) AS c FROM unit_users WHERE role = 'Admin STO' AND active = 1")
+      .get().c;
+    if (adminCount <= 1 && target.active) {
+      return res.status(400).json({ error: 'Minimal harus tersisa 1 Admin STO aktif.' });
+    }
+  }
+  db.prepare('DELETE FROM unit_users WHERE id = ?').run(id);
+  await flushOrQueueSheetSync(['Akun_Unit']);
+  res.json({ ok: true });
+});
 
 app.get('/api/dashboard', async (_req, res) => {
   if (IS_VERCEL) {
@@ -1036,7 +1276,15 @@ app.post('/api/slots/:id/submit', async (req, res) => {
 
   let createdFinding = null;
   let telegramResult = null;
-  const korlapTag = formatKorlapMention(sto.korlap_name);
+  const effectiveUnitName = String(req.body?.unit_name || req.sipasUser?.unit_name || '').trim();
+  const effectivePicTelegram = String(req.body?.pic_telegram || req.sipasUser?.telegram_id || '').trim();
+  const picTag = resolveUnitPicMention({
+    displayName: officer_name.trim(),
+    telegramId: effectivePicTelegram,
+    stoCode: sto.code,
+    role: 'Petugas Lapangan',
+  });
+  const korlapTag = formatKorlapMention(sto.korlap_name, 'KORLAP', sto.code);
 
   if (hasAnomaly) {
     const datePart = nowIso.slice(0, 10).replace(/-/g, '');
@@ -1069,7 +1317,8 @@ app.post('/api/slots/:id/submit', async (req, res) => {
       `Kode Temuan: ${code}\n` +
       `STO: ${sto.code} (${sto.name})\n` +
       `Slot: #${slotId} • ${slot.slot_label}\n` +
-      `Petugas: ${officer_name.trim()}\n` +
+      (effectiveUnitName ? `Unit: ${effectiveUnitName}\n` : '') +
+      `Tag PIC / Petugas: ${picTag}\n` +
       `Tag Korlap: ${korlapTag}\n` +
       `Waktu Submit: ${formatWibTime(nowIso)}\n` +
       `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
@@ -1104,7 +1353,8 @@ app.post('/api/slots/:id/submit', async (req, res) => {
       `✅ *UPDATE SUBMIT PATROLI STO (HIJAU / NORMAL)*\n` +
       `STO: ${sto.code} (${sto.name})\n` +
       `Slot: #${slotId} • ${slot.slot_label}\n` +
-      `Petugas: ${officer_name.trim()}\n` +
+      (effectiveUnitName ? `Unit: ${effectiveUnitName}\n` : '') +
+      `Tag PIC / Petugas: ${picTag}\n` +
       `Tag Korlap: ${korlapTag}\n` +
       `Waktu Submit: ${formatWibTime(nowIso)}\n` +
       `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m) • Valid\n` +
@@ -1197,13 +1447,20 @@ app.post('/api/emergency', async (req, res) => {
     );
 
   const findingId = Number(info.lastInsertRowid);
-  const korlapTag = formatKorlapMention(sto.korlap_name);
+  const emergencyUnit = String(req.body?.unit_name || req.sipasUser?.unit_name || '').trim();
+  const emergencyPicTag = resolveUnitPicMention({
+    displayName: reported_by.trim(),
+    telegramId: req.body?.pic_telegram || req.sipasUser?.telegram_id || '',
+    stoCode: sto.code,
+  });
+  const korlapTag = formatKorlapMention(sto.korlap_name, 'KORLAP', sto.code);
   const emergencyMsg =
     `🆘 *LAPOR DARURAT STO (KAPAN SAJA) — TIM OM*\n` +
     `Kode: ${code}\n` +
     `STO: ${sto.code} (${sto.name})\n` +
     `Urgensi: ${urgency.toUpperCase()}\n` +
-    `Pelapor: ${reported_by.trim()}\n` +
+    (emergencyUnit ? `Unit: ${emergencyUnit}\n` : '') +
+    `Tag Pelapor / PIC: ${emergencyPicTag}\n` +
     `Tag Korlap: ${korlapTag}\n` +
     `Waktu: ${formatWibTime(nowIso)}\n` +
     `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
@@ -1267,7 +1524,8 @@ app.post('/api/findings/:id/action', async (req, res) => {
     .get(id);
   if (!finding) return res.status(404).json({ error: 'Temuan tidak ditemukan' });
 
-  const { action, actor = 'Tim OM', notes = '', escalated_to = '' } = req.body || {};
+  const { action, notes = '', escalated_to = '' } = req.body || {};
+  const actor = String(req.body?.actor || req.sipasUser?.full_name || 'Tim OM').trim();
   const nowIso = new Date().toISOString();
 
   if (action === 'VERIFIKASI') {
@@ -1292,11 +1550,20 @@ app.post('/api/findings/:id/action', async (req, res) => {
     return res.status(400).json({ error: 'Aksi OM tidak dikenal (VERIFIKASI, ESKALASI, TUTUP)' });
   }
 
-  const korlapTag = formatKorlapMention(finding.korlap_name);
+  const effectiveActor = String(req.body?.actor || req.sipasUser?.full_name || 'Tim OM').trim();
+  const effectiveUnit = String(req.body?.unit_name || req.sipasUser?.unit_name || '').trim();
+  const actorTag = resolveUnitPicMention({
+    displayName: effectiveActor,
+    telegramId: req.body?.pic_telegram || req.sipasUser?.telegram_id || '',
+    stoCode: finding.sto_code,
+    role: 'Tim OM',
+  });
+  const korlapTag = formatKorlapMention(finding.korlap_name, 'KORLAP', finding.sto_code);
   const updateOmMsg =
     `📋 *UPDATE TINDAK LANJUT OM — ${action}*\n` +
     `Kode: ${finding.code} (${finding.sto_code})\n` +
-    `Oleh: ${actor}\n` +
+    (effectiveUnit ? `Unit: ${effectiveUnit}\n` : '') +
+    `Tag PIC OM: ${actorTag}\n` +
     `Tag Korlap: ${korlapTag}\n` +
     (escalated_to ? `Eskalasi ke: ${escalated_to}\n` : '') +
     `Catatan: ${notes || '-'}`;

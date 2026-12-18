@@ -2,16 +2,20 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   AlertOctagon,
+  AtSign,
   Bot,
   Building2,
   ClipboardList,
   Clock,
   GitBranch,
+  LogOut,
   RefreshCw,
   ShieldCheck,
   Smartphone,
   UserCheck,
+  UserCog,
   Wrench,
+  X,
 } from 'lucide-react';
 import ShiftSlotDashboard from './components/ShiftSlotDashboard';
 import PatrolFormWizard from './components/PatrolFormWizard';
@@ -21,12 +25,25 @@ import TelegramAndSecurityPanel from './components/TelegramAndSecurityPanel';
 import FlowchartExplorer from './components/FlowchartExplorer';
 import EmergencyModal from './components/EmergencyModal';
 import MobilePreviewShell from './components/MobilePreviewShell';
+import UnitLoginScreen from './components/UnitLoginScreen';
+import { clearAuthSession, getStoredAuthToken, getStoredAuthUser, saveAuthSession } from './utils/auth';
 import { formatWib } from './utils/format';
 
 export default function App() {
+  const [currentUser, setCurrentUser] = useState(() => getStoredAuthUser());
   const [activeTab, setActiveTab] = useState('dashboard');
   const [activeSlotId, setActiveSlotId] = useState(null);
-  const [role, setRole] = useState('Petugas Lapangan');
+  const [role, setRole] = useState(() => getStoredAuthUser()?.role || 'Petugas Lapangan');
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    unit_name: '',
+    sto_code: 'ALL',
+    full_name: '',
+    telegram_id: '',
+    password: '',
+  });
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState(null);
   const [emergencyOpen, setEmergencyOpen] = useState(false);
   const isInsideMobileFrame =
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mobileFrame') === '1';
@@ -44,6 +61,7 @@ export default function App() {
     settings: {},
     telegramStatus: {},
     subscribers: [],
+    unitUsers: [],
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -75,15 +93,102 @@ export default function App() {
     }
   }, []);
 
+  const handleAuthenticated = useCallback((user) => {
+    setCurrentUser(user);
+    if (user?.role) setRole(user.role);
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    clearAuthSession();
+    setCurrentUser(null);
+    setActiveSlotId(null);
+    setActiveTab('dashboard');
+    setProfileModalOpen(false);
+  }, []);
+
+  const openProfileModal = useCallback(() => {
+    if (!currentUser) return;
+    setProfileFeedback(null);
+    setProfileForm({
+      unit_name: currentUser.unit_name || 'Unit Patroli STO',
+      sto_code: currentUser.sto_code || 'ALL',
+      full_name: currentUser.full_name || '',
+      telegram_id: currentUser.telegram_id || '',
+      password: '',
+    });
+    setProfileModalOpen(true);
+  }, [currentUser]);
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    setProfileSaving(true);
+    setProfileFeedback(null);
+    try {
+      const res = await fetch('/api/auth/profile', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profileForm),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setProfileFeedback({ ok: false, text: json.error || 'Gagal memperbarui profil unit.' });
+        return;
+      }
+      const remember = Boolean(window.localStorage.getItem('sipas_unit_token'));
+      saveAuthSession(json.token, json.user, remember);
+      setCurrentUser(json.user);
+      if (json.user?.role) setRole(json.user.role);
+      setProfileFeedback({ ok: true, text: 'Profil PIC & @Telegram tersimpan & disinkronkan.' });
+      await fetchDashboard();
+      setTimeout(() => setProfileModalOpen(false), 700);
+    } catch (err) {
+      setProfileFeedback({ ok: false, text: err.message });
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   useEffect(() => {
-    fetchDashboard();
-    const poll = setInterval(fetchDashboard, 15000);
+    const token = getStoredAuthToken();
+    if (!token) return;
+    let cancelled = false;
+    fetch('/api/auth/me')
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401) {
+          clearAuthSession();
+          setCurrentUser(null);
+          return;
+        }
+        const json = await res.json();
+        if (!cancelled && json?.ok && json.user) {
+          setCurrentUser(json.user);
+          if (json.user.role) setRole(json.user.role);
+          const remember = Boolean(window.localStorage.getItem('sipas_unit_token'));
+          saveAuthSession(token, json.user, remember);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (currentUser) {
+      fetchDashboard();
+    } else {
+      setLoading(false);
+    }
+    const poll = setInterval(() => {
+      if (currentUser) fetchDashboard();
+    }, 15000);
     const clock = setInterval(() => setNowIso(new Date().toISOString()), 1000);
     return () => {
       clearInterval(poll);
       clearInterval(clock);
     };
-  }, [fetchDashboard]);
+  }, [fetchDashboard, currentUser]);
 
   const openFindingsCount = data.findings.filter((f) => f.status !== 'DITUTUP').length;
   const openSlotsCount = data.slots.filter((s) => s.status === 'OPEN').length;
@@ -115,9 +220,9 @@ export default function App() {
     },
     {
       id: 'master',
-      label: 'Master STO & Titik',
+      label: 'Master STO & Akun',
       shortLabel: 'Master',
-      desc: 'Konfigurasi STO & referensi',
+      desc: 'STO, titik & akun unit PIC',
       icon: Building2,
     },
     {
@@ -163,6 +268,10 @@ export default function App() {
     },
   }[activeTab];
 
+  if (!currentUser) {
+    return <UnitLoginScreen onAuthenticated={handleAuthenticated} />;
+  }
+
   return (
     <div className="min-h-screen bg-[#F4F7FB] text-slate-900">
       <div className="flex min-h-screen flex-col lg:flex-row">
@@ -184,7 +293,7 @@ export default function App() {
             </button>
           </div>
 
-          {/* Role & Live Clock */}
+          {/* Unit Login Info & Live Clock */}
           <div className="mx-3 my-3 rounded-2xl border border-sky-100 bg-sky-50/60 p-3">
             <div className="flex items-center justify-between text-[11px] text-slate-600">
               <span className="inline-flex items-center gap-1 font-semibold">
@@ -196,19 +305,59 @@ export default function App() {
             </div>
             <div className="mt-0.5 font-mono text-xs font-bold text-slate-900 tabular-nums">{formatWib(nowIso)}</div>
 
-            <div className="mt-2 border-t border-sky-100 pt-2">
-              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs">
-                <UserCheck className="h-3.5 w-3.5 shrink-0 text-sky-600" />
-                <select
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  className="w-full bg-transparent text-xs font-bold text-slate-800 focus:outline-none"
+            <div className="mt-2.5 space-y-2 border-t border-sky-100 pt-2.5">
+              <div className="rounded-xl border border-slate-200 bg-white p-2.5 shadow-2xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
+                      <UserCheck className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                      <span className="truncate">{currentUser.full_name}</span>
+                    </div>
+                    <div className="mt-0.5 truncate text-[11px] font-semibold text-slate-600">
+                      {currentUser.unit_name}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-lg bg-sky-100 px-2 py-0.5 font-mono text-[10px] font-extrabold text-sky-800">
+                    {currentUser.sto_code || 'ALL'}
+                  </span>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                    {currentUser.role}
+                  </span>
+                  {currentUser.telegram_id ? (
+                    <span className="inline-flex max-w-[140px] items-center gap-1 truncate rounded-md bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-700">
+                      <AtSign className="h-3 w-3 shrink-0" />
+                      <span className="truncate">{currentUser.telegram_id.replace(/^@/, '')}</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={openProfileModal}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100"
+                    >
+                      + Isi @Telegram
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={openProfileModal}
+                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
                 >
-                  <option value="Petugas Lapangan">Petugas Lapangan</option>
-                  <option value="Korlap">Korlap</option>
-                  <option value="Tim OM">Tim OM</option>
-                  <option value="Admin STO">Admin STO</option>
-                </select>
+                  <UserCog className="h-3.5 w-3.5 text-sky-600" /> Edit Profil
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-red-200 bg-white px-2 py-1.5 text-[11px] font-bold text-red-600 hover:bg-red-50"
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Keluar
+                </button>
               </div>
             </div>
           </div>
@@ -327,19 +476,26 @@ export default function App() {
                 />
               </button>
               <div className="flex items-center gap-1.5">
-                <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px]">
-                  <UserCheck className="h-3.5 w-3.5 text-sky-600" />
-                  <select
-                    value={role}
-                    onChange={(e) => setRole(e.target.value)}
-                    className="max-w-[84px] truncate bg-transparent text-[11px] font-bold text-slate-800 focus:outline-none"
-                  >
-                    <option value="Petugas Lapangan">Petugas</option>
-                    <option value="Korlap">Korlap</option>
-                    <option value="Tim OM">Tim OM</option>
-                    <option value="Admin STO">Admin</option>
-                  </select>
-                </div>
+                <button
+                  type="button"
+                  onClick={openProfileModal}
+                  title="Edit Profil Unit & @Telegram"
+                  className="flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-sky-50"
+                >
+                  <UserCheck className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                  <span className="max-w-[78px] truncate">{currentUser.full_name}</span>
+                  <span className="rounded bg-sky-100 px-1 py-0.5 font-mono text-[9px] font-extrabold text-sky-800">
+                    {currentUser.sto_code || 'ALL'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="Keluar Akun Unit"
+                  className="rounded-xl border border-red-200 bg-white p-2 text-red-600 hover:bg-red-50"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
                 <button
                   type="button"
                   onClick={syncAllData}
@@ -425,7 +581,7 @@ export default function App() {
                   const currentSlot = data.slots.find((s) => s.id === activeSlotId);
                   return currentSlot ? data.points.filter((p) => p.sto_id === currentSlot.sto_id) : [];
                 })()}
-                officerDefault={role === 'Petugas Lapangan' ? '' : role}
+                officerDefault={currentUser.full_name || (role === 'Petugas Lapangan' ? '' : role)}
                 onSlotUpdated={(updatedSlot) => {
                   setData((prev) => ({
                     ...prev,
@@ -441,9 +597,16 @@ export default function App() {
                 }}
               />
             ) : activeTab === 'om' ? (
-              <OmFindingsBoard findings={data.findings} onRefresh={fetchDashboard} role={role} />
+              <OmFindingsBoard findings={data.findings} onRefresh={fetchDashboard} role={role} currentUser={currentUser} />
             ) : activeTab === 'master' ? (
-              <MasterStoPanel stos={data.stos} points={data.points} settings={data.settings} onRefresh={fetchDashboard} />
+              <MasterStoPanel
+                stos={data.stos}
+                points={data.points}
+                unitUsers={data.unitUsers || []}
+                currentUser={currentUser}
+                settings={data.settings}
+                onRefresh={fetchDashboard}
+              />
             ) : activeTab === 'telegram' ? (
               <TelegramAndSecurityPanel
                 telegramLogs={data.telegramLogs}
@@ -468,6 +631,7 @@ export default function App() {
                 telegramLogs={data.telegramLogs}
                 settings={data.settings}
                 role={role}
+                currentUser={currentUser}
                 onOpenSlot={handleOpenSlot}
                 onOpenOm={() => setActiveTab('om')}
                 onOpenTelegram={() => setActiveTab('telegram')}
@@ -525,12 +689,131 @@ export default function App() {
         open={emergencyOpen}
         onClose={() => setEmergencyOpen(false)}
         stos={data.stos}
-        officerDefault={role === 'Petugas Lapangan' ? 'Rizky Pratama' : role}
+        officerDefault={currentUser.full_name || role}
+        defaultStoCode={currentUser.sto_code}
         onCreated={() => {
           fetchDashboard();
           setActiveTab('om');
         }}
       />
+
+      {profileModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">Profil Akun Unit &amp; PIC Telegram</h3>
+                <p className="text-[11px] text-slate-500">
+                  @{currentUser.username} • Peran: <strong>{currentUser.role}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(false)}
+                className="rounded-xl p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProfile} className="mt-4 space-y-3">
+              <div>
+                <label className="text-xs font-bold text-slate-700">Unit / Divisi</label>
+                <input
+                  type="text"
+                  required
+                  value={profileForm.unit_name}
+                  onChange={(e) => setProfileForm((p) => ({ ...p, unit_name: e.target.value }))}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-700">STO Tugas</label>
+                  <select
+                    value={profileForm.sto_code}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, sto_code: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="ALL">Semua STO (ALL)</option>
+                    {data.stos.map((s) => (
+                      <option key={s.id} value={s.code}>
+                        {s.code} — {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700">Nama Lengkap PIC</label>
+                  <input
+                    type="text"
+                    required
+                    value={profileForm.full_name}
+                    onChange={(e) => setProfileForm((p) => ({ ...p, full_name: e.target.value }))}
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700">ID / @Username Telegram PIC</label>
+                <input
+                  type="text"
+                  value={profileForm.telegram_id}
+                  onChange={(e) => setProfileForm((p) => ({ ...p, telegram_id: e.target.value }))}
+                  placeholder="@username_telegram atau angka Chat ID"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs focus:border-sky-500 focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Bot Telegram otomatis men-tag handle ini pada setiap laporan patroli, darurat, &amp; update OM.
+                </p>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700">Password / PIN Baru (Opsional)</label>
+                <input
+                  type="password"
+                  value={profileForm.password}
+                  onChange={(e) => setProfileForm((p) => ({ ...p, password: e.target.value }))}
+                  placeholder="Kosongkan jika tidak ingin mengganti"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              {profileFeedback && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                    profileFeedback.ok
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                      : 'border-red-200 bg-red-50 text-red-700'
+                  }`}
+                >
+                  {profileFeedback.text}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setProfileModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={profileSaving}
+                  className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-60"
+                >
+                  {profileSaving ? 'Menyimpan...' : 'Simpan Profil'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {!isInsideMobileFrame && (
         <MobilePreviewShell open={mobilePreviewOpen} onClose={() => setMobilePreviewOpen(false)} />

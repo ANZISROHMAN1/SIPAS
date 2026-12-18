@@ -834,6 +834,7 @@ function doGet(e) {
       telegramLogRows: readSheetValues_(ss, 'Log_Telegram'),
       securityLogRows: readSheetValues_(ss, 'Log_Keamanan'),
       subscriberRows: readSheetValues_(ss, 'Bot_Subscribers'),
+      unitUserRows: readSheetValues_(ss, 'Akun_Unit'),
       timestamp: new Date().toISOString(),
     });
   }
@@ -849,6 +850,7 @@ function doGet(e) {
       telegramLogRows: readSheetValues_(ss, 'Log_Telegram'),
       securityLogRows: readSheetValues_(ss, 'Log_Keamanan'),
       subscriberRows: readSheetValues_(ss, 'Bot_Subscribers'),
+      unitUserRows: readSheetValues_(ss, 'Akun_Unit'),
       timestamp: new Date().toISOString(),
     });
   }

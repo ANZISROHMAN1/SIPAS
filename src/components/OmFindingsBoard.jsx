@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowUpRight,
   BellRing,
@@ -15,10 +15,18 @@ const STAGES = [
   { key: 'DITUTUP', label: '4. Ditutup' },
 ];
 
-export default function OmFindingsBoard({ findings, onRefresh, role }) {
+export default function OmFindingsBoard({ findings, onRefresh, role, currentUser = null }) {
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [selectedId, setSelectedId] = useState(findings[0]?.id || null);
-  const [actor, setActor] = useState('Tim OM — Rahmat');
+  const [actor, setActor] = useState(() =>
+    currentUser?.full_name ? `${currentUser.unit_name || role} — ${currentUser.full_name}` : 'Tim OM — Rahmat'
+  );
+
+  useEffect(() => {
+    if (currentUser?.full_name) {
+      setActor(`${currentUser.unit_name || role} — ${currentUser.full_name}`);
+    }
+  }, [currentUser?.full_name, currentUser?.unit_name, role]);
   const [notes, setNotes] = useState('');
   const [escalatedTo, setEscalatedTo] = useState('Tim Power & Genset Regional');
   const [submitting, setSubmitting] = useState(false);
@@ -120,7 +128,10 @@ export default function OmFindingsBoard({ findings, onRefresh, role }) {
           ))}
         </div>
         <span className="text-xs text-slate-500">
-          Peran aktif: <strong className="text-slate-800">{role}</strong>
+          PIC Unit:{' '}
+          <strong className="text-slate-800">
+            {currentUser ? `${currentUser.unit_name} • ${currentUser.full_name}` : role}
+          </strong>
         </span>
       </div>
 

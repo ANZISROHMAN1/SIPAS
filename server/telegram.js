@@ -181,12 +181,92 @@ export async function sendTelegramText({
   return res;
 }
 
-export function formatKorlapMention(korlapName = '', role = 'KORLAP') {
+export function formatTelegramIdentityTag(displayName = '', telegramId = '') {
+  const name = String(displayName || '').trim() || 'PIC Unit';
+  const rawTg = String(telegramId || '').trim();
+  if (!rawTg) {
+    return name;
+  }
+  if (/@[A-Za-z0-9_]{3,}/.test(name)) {
+    return name;
+  }
+  if (/^\d+$/.test(rawTg)) {
+    const sub = db
+      .prepare('SELECT username FROM bot_subscribers WHERE chat_id = ?')
+      .get(rawTg);
+    const subUser = String(sub?.username || '').replace(/^@/, '').trim();
+    if (subUser) {
+      return `${name} (@${subUser})`;
+    }
+    return `[${name}](tg://user?id=${rawTg})`;
+  }
+  const cleanHandle = rawTg.replace(/^@/, '').trim();
+  if (/^[A-Za-z0-9_]{3,}$/.test(cleanHandle)) {
+    return `${name} (@${cleanHandle})`;
+  }
+  return name;
+}
+
+export function resolveUnitPicMention({
+  displayName = '',
+  telegramId = '',
+  stoCode = '',
+  role = '',
+} = {}) {
+  const name = String(displayName || '').trim();
+  const explicitTg = String(telegramId || '').trim();
+  if (explicitTg) {
+    return formatTelegramIdentityTag(name || 'PIC Unit', explicitTg);
+  }
+  const unitUsers = db
+    .prepare('SELECT full_name, unit_name, role, sto_code, telegram_id FROM unit_users WHERE active = 1')
+    .all();
+
+  const lowerName = name.toLowerCase();
+  const stoUpper = String(stoCode || '').trim().toUpperCase();
+  if (lowerName) {
+    const byName = unitUsers.find(
+      (u) =>
+        u.telegram_id &&
+        u.full_name &&
+        (u.full_name.toLowerCase() === lowerName ||
+          u.full_name.toLowerCase().includes(lowerName) ||
+          lowerName.includes(u.full_name.toLowerCase()))
+    );
+    if (byName) {
+      return formatTelegramIdentityTag(name || byName.full_name, byName.telegram_id);
+    }
+  }
+  if (stoUpper || role) {
+    const byStoAndRole =
+      unitUsers.find(
+        (u) => u.telegram_id && (!role || u.role === role) && stoUpper && u.sto_code === stoUpper
+      ) ||
+      unitUsers.find(
+        (u) => u.telegram_id && (!role || u.role === role) && u.sto_code === 'ALL'
+      );
+    if (byStoAndRole) {
+      return formatTelegramIdentityTag(name || byStoAndRole.full_name, byStoAndRole.telegram_id);
+    }
+  }
+  return name || 'Petugas Lapangan';
+}
+
+export function formatKorlapMention(korlapName = '', role = 'KORLAP', stoCode = '') {
   const rawName = String(korlapName || '').trim();
   const baseLabel = rawName || 'Korlap Area';
 
   if (/@[A-Za-z0-9_]{3,}/.test(baseLabel)) {
     return baseLabel;
+  }
+
+  const fromUnitUsers = resolveUnitPicMention({
+    displayName: rawName,
+    stoCode,
+    role: 'Korlap',
+  });
+  if (/@|tg:\/\/user\?id=/.test(fromUnitUsers)) {
+    return fromUnitUsers;
   }
 
   const subs = db

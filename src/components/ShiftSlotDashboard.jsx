@@ -33,10 +33,32 @@ export default function ShiftSlotDashboard({
   onOpenMaster,
   onRefresh,
   role,
+  currentUser = null,
 }) {
   const [filter, setFilter] = useState('ALL');
   const [filterStoId, setFilterStoId] = useState('ALL');
-  const [targetStoIds, setTargetStoIds] = useState(() => (stos.length === 1 ? [stos[0].id] : []));
+  const [targetStoIds, setTargetStoIds] = useState(() => {
+    if (currentUser?.sto_code && currentUser.sto_code !== 'ALL') {
+      const match = stos.find((s) => s.code === currentUser.sto_code);
+      if (match) return [match.id];
+    }
+    return stos.length === 1 ? [stos[0].id] : [];
+  });
+
+  useEffect(() => {
+    if (targetStoIds.length === 0 && stos.length > 0) {
+      if (currentUser?.sto_code && currentUser.sto_code !== 'ALL') {
+        const match = stos.find((s) => s.code === currentUser.sto_code);
+        if (match) {
+          setTargetStoIds([match.id]);
+          return;
+        }
+      }
+      if (stos.length === 1) {
+        setTargetStoIds([stos[0].id]);
+      }
+    }
+  }, [stos, currentUser?.sto_code, targetStoIds.length]);
   const [stoDropdownOpen, setStoDropdownOpen] = useState(false);
   const [stoSearchQuery, setStoSearchQuery] = useState('');
   const stoDropdownRef = useRef(null);
@@ -626,7 +648,10 @@ export default function ShiftSlotDashboard({
                 ))}
               </select>
               <span className="hidden text-xs text-slate-500 sm:inline">
-                Peran: <strong className="text-slate-800">{role}</strong>
+                Unit / PIC:{' '}
+                <strong className="text-slate-800">
+                  {currentUser ? `${currentUser.full_name} (${currentUser.sto_code || 'ALL'})` : role}
+                </strong>
               </span>
             </div>
           </div>

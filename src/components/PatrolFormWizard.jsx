@@ -35,6 +35,12 @@ export default function PatrolFormWizard({
   const [officerName, setOfficerName] = useState(
     officerDefault || (hasInitial ? initialSlot?.officer_name : '') || ''
   );
+
+  useEffect(() => {
+    if (officerDefault) {
+      setOfficerName((prev) => (!prev || prev === 'Petugas Lapangan' ? officerDefault : prev));
+    }
+  }, [officerDefault]);
   const [currentStep, setCurrentStep] = useState(1);
 
   // Step 1: GPS state
@@ -94,7 +100,7 @@ export default function PatrolFormWizard({
         });
       }
       setPoints(data.points || []);
-      setOfficerName((prev) => prev || data.slot?.officer_name || 'Petugas Lapangan');
+      setOfficerName((prev) => prev || officerDefault || data.slot?.officer_name || 'Petugas Lapangan');
       setGroundingState((prev) => {
         const next = { ...prev };
         for (const pt of data.points || []) {

@@ -1,11 +1,28 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AlertOctagon, Camera, MapPin, Navigation, Send, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import RealtimeCameraModal from './RealtimeCameraModal';
 import { createSimulatedFakeGps, createSimulatedValidGps, haversineMeters, requestBrowserGps } from '../utils/gps';
 
-export default function EmergencyModal({ open, onClose, stos, officerDefault, onCreated }) {
+export default function EmergencyModal({ open, onClose, stos, officerDefault, defaultStoCode = '', onCreated }) {
   const [stoId, setStoId] = useState(() => stos[0]?.id || '');
   const [reportedBy, setReportedBy] = useState(officerDefault || 'Petugas Lapangan');
+
+  useEffect(() => {
+    if (!open) return;
+    if (officerDefault) {
+      setReportedBy(officerDefault);
+    }
+    if (defaultStoCode && defaultStoCode !== 'ALL') {
+      const match = stos.find((s) => s.code === defaultStoCode);
+      if (match) {
+        setStoId(match.id);
+        return;
+      }
+    }
+    if (!stoId && stos[0]?.id) {
+      setStoId(stos[0].id);
+    }
+  }, [open, officerDefault, defaultStoCode, stos]);
   const [urgency, setUrgency] = useState('kritis');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');

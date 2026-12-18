@@ -15,12 +15,15 @@ import {
   RefreshCw,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { formatWib } from '../utils/format';
 import { requestBrowserGps } from '../utils/gps';
+import UnitAccountsTab from './UnitAccountsTab';
 
-export default function MasterStoPanel({ stos, points, settings = {}, onRefresh }) {
+export default function MasterStoPanel({ stos, points, unitUsers = [], currentUser = null, settings = {}, onRefresh }) {
+  const [masterSubTab, setMasterSubTab] = useState('stos');
   const [selectedStoId, setSelectedStoId] = useState(stos[0]?.id || null);
   const [showNewSto, setShowNewSto] = useState(stos.length === 0);
   const [newSto, setNewSto] = useState({
@@ -296,9 +299,9 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                 </a>
               </div>
               <p className="mt-0.5 text-xs text-slate-600">
-                8 tab terstruktur: <code>Master_STO</code>, <code>Titik_Referensi</code>, <code>Patrol_Slots</code>,{' '}
+                9 tab terstruktur: <code>Master_STO</code>, <code>Titik_Referensi</code>, <code>Patrol_Slots</code>,{' '}
                 <code>Detail_Patroli</code>, <code>Temuan_OM</code>, <code>Log_Telegram</code>,{' '}
-                <code>Log_Keamanan</code>, <code>Bot_Subscribers</code>.
+                <code>Log_Keamanan</code>, <code>Bot_Subscribers</code>, <code>Akun_Unit</code>.
                 {settings.gsheet_last_sync_at && (
                   <span className="ml-2 text-[11px] font-medium text-emerald-700">
                     Sync terakhir: {formatWib(settings.gsheet_last_sync_at)}
@@ -390,7 +393,32 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+      {/* Sub-tabs Master STO vs Akun Login Unit */}
+      <div className="inline-flex flex-wrap gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+        <button
+          type="button"
+          onClick={() => setMasterSubTab('stos')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+            masterSubTab === 'stos' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Building2 className="h-3.5 w-3.5" /> Master STO &amp; Titik ({stos.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMasterSubTab('users')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+            masterSubTab === 'users' ? 'bg-sky-600 text-white shadow-xs' : 'text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Users className="h-3.5 w-3.5" /> Akun Login Unit &amp; PIC ({unitUsers.length})
+        </button>
+      </div>
+
+      {masterSubTab === 'users' ? (
+        <UnitAccountsTab stos={stos} unitUsers={unitUsers} currentUser={currentUser} onRefresh={onRefresh} />
+      ) : (
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-6">
           <div className="flex items-center justify-between rounded-3xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div>
@@ -802,6 +830,7 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
           )}
         </div>
       </div>
+      )}
 
       {/* Apps Script Standalone Modal */}
       {showAppsScriptModal && (
