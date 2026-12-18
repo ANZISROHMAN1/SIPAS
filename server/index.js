@@ -16,6 +16,7 @@ import {
   answerTelegramCallback,
   broadcastLiveSummaryToTelegram,
   dispatchTelegramNotification,
+  formatKorlapMention,
   getPublicTelegramStatus,
   getTargetChatIdsForRole,
   getTelegramConfig,
@@ -203,6 +204,7 @@ async function runSweepSlaAndReminders() {
       ).run(slot.id);
       changedTables.add('Patrol_Slots');
       changedTables.add('Log_Telegram');
+      const korlapTag = formatKorlapMention(slot.korlap_name);
 
       await dispatchTelegramNotification({
         recipientRole: 'KORLAP',
@@ -212,9 +214,9 @@ async function runSweepSlaAndReminders() {
         messageText:
           `⚠️ *SLOT PATROLI TERLEWAT — INFO KORLAP*\n` +
           `STO: ${slot.sto_code} (${slot.sto_name})\n` +
-          `Slot: ${slot.slot_label}\n` +
+          `Slot: #${slot.id} • ${slot.slot_label}\n` +
           `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
-          `Korlap: ${slot.korlap_name}\n` +
+          `Tag Korlap: ${korlapTag}\n` +
           `Batas SLA: ${formatWibTime(slot.deadline_at)}\n` +
           `Status: Tidak submit dalam 1 jam (Reminder terkirim: ${slot.reminder_count}/2).`,
       });
@@ -223,6 +225,7 @@ async function runSweepSlaAndReminders() {
 
     if (elapsedMins >= rem2Mins && slot.reminder_count < 2) {
       const remaining = Math.max(1, Math.round((deadlineMs - now.getTime()) / 60000));
+      const korlapTag = formatKorlapMention(slot.korlap_name);
       db.prepare(`UPDATE patrol_slots SET reminder_count = 2, last_reminder_at = ? WHERE id = ?`).run(
         nowIso,
         slot.id
@@ -237,12 +240,15 @@ async function runSweepSlaAndReminders() {
         messageText:
           `⏰ *REMINDER 2/2 (TERAKHIR) PATROLI STO*\n` +
           `STO: ${slot.sto_code} (${slot.sto_name})\n` +
-          `Slot: ${slot.slot_label}\n` +
+          `Slot: #${slot.id} • ${slot.slot_label}\n` +
           `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Tag Korlap: ${korlapTag}\n` +
+          `Batas SLA: ${formatWibTime(slot.deadline_at)}\n` +
           `Sisa waktu SLA: ±${remaining} menit sebelum slot ditandai TERLEWAT.`,
       });
     } else if (elapsedMins >= rem1Mins && slot.reminder_count < 1) {
       const remaining = Math.max(1, Math.round((deadlineMs - now.getTime()) / 60000));
+      const korlapTag = formatKorlapMention(slot.korlap_name);
       db.prepare(`UPDATE patrol_slots SET reminder_count = 1, last_reminder_at = ? WHERE id = ?`).run(
         nowIso,
         slot.id
@@ -257,8 +263,10 @@ async function runSweepSlaAndReminders() {
         messageText:
           `🔔 *REMINDER 1/2 PATROLI STO*\n` +
           `STO: ${slot.sto_code} (${slot.sto_name})\n` +
-          `Slot: ${slot.slot_label}\n` +
+          `Slot: #${slot.id} • ${slot.slot_label}\n` +
           `Petugas: ${slot.officer_name || slot.assigned_officer}\n` +
+          `Tag Korlap: ${korlapTag}\n` +
+          `Batas SLA: ${formatWibTime(slot.deadline_at)}\n` +
           `Sisa waktu SLA: ±${remaining} menit.`,
       });
     }
@@ -288,6 +296,7 @@ async function sendFindingReminderNotification(finding, { reason = 'AUTO_SLA' } 
 
   const openMinutes = Math.max(1, Math.round((Date.now() - new Date(finding.reported_at).getTime()) / 60000));
   const photos = JSON.parse(finding.photos_json || '[]');
+  const korlapTag = formatKorlapMention(finding.korlap_name);
   const triggerLabel = reason === 'MANUAL' ? 'MANUAL TIM / KORLAP' : `OTOMATIS #${nextCount}`;
   const messageText =
     `⏰ *REMINDER TEMUAN BELUM DITUTUP (${triggerLabel})*\n` +
@@ -295,6 +304,7 @@ async function sendFindingReminderNotification(finding, { reason = 'AUTO_SLA' } 
     `STO: ${finding.sto_code} (${finding.sto_name})\n` +
     `Status Saat Ini: ${finding.status.replace(/_/g, ' ')} • Urgensi: ${(finding.urgency || 'normal').toUpperCase()}\n` +
     `Pelapor: ${finding.reported_by}\n` +
+    `Tag Korlap: ${korlapTag}\n` +
     `Durasi Terbuka: ±${openMinutes} menit (sejak ${formatWibTime(finding.reported_at)})\n` +
     `Judul: ${finding.title}\n` +
     `Detail: ${finding.description}\n` +
@@ -1026,6 +1036,7 @@ app.post('/api/slots/:id/submit', async (req, res) => {
 
   let createdFinding = null;
   let telegramResult = null;
+  const korlapTag = formatKorlapMention(sto.korlap_name);
 
   if (hasAnomaly) {
     const datePart = nowIso.slice(0, 10).replace(/-/g, '');
@@ -1057,9 +1068,10 @@ app.post('/api/slots/:id/submit', async (req, res) => {
       `🚨 *ANOMALI PATROLI STO — BOT TELEGRAM TIM OM*\n` +
       `Kode Temuan: ${code}\n` +
       `STO: ${sto.code} (${sto.name})\n` +
-      `Slot: ${slot.slot_label}\n` +
+      `Slot: #${slotId} • ${slot.slot_label}\n` +
       `Petugas: ${officer_name.trim()}\n` +
-      `Waktu: ${formatWibTime(nowIso)}\n` +
+      `Tag Korlap: ${korlapTag}\n` +
+      `Waktu Submit: ${formatWibTime(nowIso)}\n` +
       `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
       `Ringkasan Temuan:\n- ${anomalies.join('\n- ')}`;
 
@@ -1085,6 +1097,26 @@ app.post('/api/slots/:id/submit', async (req, res) => {
         excludeChatIds: telegramResult.deliveredChatIds || [],
       });
     }
+  } else {
+    const solarCount = sto.has_monthly_tank ? 2 : 1;
+    const normalSubmitMsg =
+      `✅ *UPDATE SUBMIT PATROLI STO (HIJAU / NORMAL)*\n` +
+      `STO: ${sto.code} (${sto.name})\n` +
+      `Slot: #${slotId} • ${slot.slot_label}\n` +
+      `Petugas: ${officer_name.trim()}\n` +
+      `Tag Korlap: ${korlapTag}\n` +
+      `Waktu Submit: ${formatWibTime(nowIso)}\n` +
+      `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m) • Valid\n` +
+      `Hasil: ${groundingItems.length} titik grounding & ${solarCount} pengecekan solar berstatus NORMAL (Slot Hijau).` +
+      (notes && notes.trim() ? `\nCatatan: ${notes.trim()}` : '');
+
+    telegramResult = await dispatchTelegramNotification({
+      recipientRole: 'KORLAP',
+      eventType: 'PATROLI_SELESAI',
+      stoId: sto.id,
+      slotId,
+      messageText: normalSubmitMsg,
+    });
   }
 
   await flushOrQueueSheetSync(['Patrol_Slots', 'Detail_Patroli', 'Temuan_OM', 'Log_Telegram']);
@@ -1164,12 +1196,14 @@ app.post('/api/emergency', async (req, res) => {
     );
 
   const findingId = Number(info.lastInsertRowid);
+  const korlapTag = formatKorlapMention(sto.korlap_name);
   const emergencyMsg =
     `🆘 *LAPOR DARURAT STO (KAPAN SAJA) — TIM OM*\n` +
     `Kode: ${code}\n` +
     `STO: ${sto.code} (${sto.name})\n` +
     `Urgensi: ${urgency.toUpperCase()}\n` +
     `Pelapor: ${reported_by.trim()}\n` +
+    `Tag Korlap: ${korlapTag}\n` +
     `Waktu: ${formatWibTime(nowIso)}\n` +
     `GPS: ${gps.lat.toFixed(5)}, ${gps.lng.toFixed(5)} (±${Math.round(gps.accuracy || 10)}m)\n` +
     `Judul: ${title.trim()}\n` +
@@ -1225,7 +1259,9 @@ app.post('/api/findings/:id/remind', async (req, res) => {
 app.post('/api/findings/:id/action', async (req, res) => {
   const id = Number(req.params.id);
   const finding = db
-    .prepare('SELECT f.*, s.code AS sto_code, s.name AS sto_name FROM findings f JOIN stos s ON s.id = f.sto_id WHERE f.id = ?')
+    .prepare(
+      'SELECT f.*, s.code AS sto_code, s.name AS sto_name, s.korlap_name FROM findings f JOIN stos s ON s.id = f.sto_id WHERE f.id = ?'
+    )
     .get(id);
   if (!finding) return res.status(404).json({ error: 'Temuan tidak ditemukan' });
 
@@ -1254,18 +1290,34 @@ app.post('/api/findings/:id/action', async (req, res) => {
     return res.status(400).json({ error: 'Aksi OM tidak dikenal (VERIFIKASI, ESKALASI, TUTUP)' });
   }
 
-  await dispatchTelegramNotification({
+  const korlapTag = formatKorlapMention(finding.korlap_name);
+  const updateOmMsg =
+    `📋 *UPDATE TINDAK LANJUT OM — ${action}*\n` +
+    `Kode: ${finding.code} (${finding.sto_code})\n` +
+    `Oleh: ${actor}\n` +
+    `Tag Korlap: ${korlapTag}\n` +
+    (escalated_to ? `Eskalasi ke: ${escalated_to}\n` : '') +
+    `Catatan: ${notes || '-'}`;
+
+  const omUpdateRes = await dispatchTelegramNotification({
     recipientRole: 'TIM_OM',
     eventType: 'UPDATE_OM',
     stoId: finding.sto_id,
     findingId: id,
-    messageText:
-      `📋 *UPDATE TINDAK LANJUT OM — ${action}*\n` +
-      `Kode: ${finding.code} (${finding.sto_code})\n` +
-      `Oleh: ${actor}\n` +
-      (escalated_to ? `Eskalasi ke: ${escalated_to}\n` : '') +
-      `Catatan: ${notes || '-'}`,
+    messageText: updateOmMsg,
   });
+
+  const remainingKorlap = getTargetChatIdsForRole('KORLAP', omUpdateRes.deliveredChatIds || []);
+  if (remainingKorlap.length > 0) {
+    await dispatchTelegramNotification({
+      recipientRole: 'KORLAP',
+      eventType: 'UPDATE_OM',
+      stoId: finding.sto_id,
+      findingId: id,
+      messageText: updateOmMsg,
+      excludeChatIds: omUpdateRes.deliveredChatIds || [],
+    });
+  }
 
   const updated = db.prepare('SELECT * FROM findings WHERE id = ?').get(id);
   await flushOrQueueSheetSync(['Temuan_OM', 'Log_Telegram']);

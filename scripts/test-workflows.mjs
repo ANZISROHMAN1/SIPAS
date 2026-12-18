@@ -195,6 +195,16 @@ try {
   assert.equal(submitNormal.status, 200);
   assert.equal(submitNormal.data.slotStatus, 'HIJAU');
   assert.equal(submitNormal.data.hasAnomaly, false);
+  assert.ok(submitNormal.data.telegramResult?.id);
+
+  const dashAfterNormal = await api('/api/dashboard');
+  const normalSubmitLog = dashAfterNormal.data.telegramLogs.find(
+    (l) => l.event_type === 'PATROLI_SELESAI' && l.slot_id === openKbySlot.id
+  );
+  assert.ok(normalSubmitLog);
+  assert.equal(normalSubmitLog.recipient_role, 'KORLAP');
+  assert.ok(normalSubmitLog.message_text.includes('Tag Korlap:'));
+  assert.ok(normalSubmitLog.message_text.includes('Hendra Wijaya'));
 
   const patchClosed = await api(`/api/slots/${openKbySlot.id}`, {
     method: 'PATCH',

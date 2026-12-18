@@ -18,7 +18,7 @@ import {
   Sparkles,
   Timer,
 } from 'lucide-react';
-import { formatShortTime, formatWib, getRemainingInfo } from '../utils/format';
+import { formatShortTime, formatTelegramPreviewText, formatWib, getRemainingInfo } from '../utils/format';
 import { SHIFT_OPTIONS } from '../utils/shifts';
 
 export default function ShiftSlotDashboard({
@@ -895,7 +895,7 @@ export default function ShiftSlotDashboard({
                     )}
                   </div>
                   <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-slate-700">
-                    {log.message_text.replace(/\*/g, '')}
+                    {formatTelegramPreviewText(log.message_text).replace(/\*/g, '')}
                   </p>
                   <div className="mt-1 text-[10px] text-slate-400">{formatWib(log.created_at)}</div>
                 </div>

@@ -13,7 +13,7 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
-import { formatWib } from '../utils/format';
+import { formatTelegramPreviewText, formatWib } from '../utils/format';
 
 export default function TelegramAndSecurityPanel({
   telegramLogs,
@@ -417,11 +417,10 @@ export default function TelegramAndSecurityPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
-                        className={`rounded-lg px-2.5 py-0.5 text-[10px] font-extrabold ${
-                          log.recipient_role === 'KORLAP'
-                            ? 'bg-amber-600 text-white'
-                            : 'bg-sky-600 text-white'
-                        }`}
+                        className={`rounded-lg px-2.5 py-0.5 text-[10px] font-extrabold ${log.recipient_role === 'KORLAP'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-sky-600 text-white'
+                          }`}
                       >
                         BOT → {log.recipient_role}
                       </span>
@@ -451,7 +450,7 @@ export default function TelegramAndSecurityPanel({
                   </div>
 
                   <pre className="mt-2.5 whitespace-pre-wrap rounded-2xl border border-slate-200 bg-white p-3.5 font-sans text-xs leading-relaxed text-slate-800 shadow-2xs">
-                    {log.message_text}
+                    {formatTelegramPreviewText(log.message_text)}
                   </pre>
 
                   {log.photos && log.photos.length > 0 && (
@@ -493,11 +492,10 @@ export default function TelegramAndSecurityPanel({
               </p>
             </div>
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
-                tokenConfigured
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-amber-100 text-amber-800'
-              }`}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-extrabold ${tokenConfigured
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-amber-100 text-amber-800'
+                }`}
             >
               <Radio className="h-3 w-3" />
               {tokenConfigured
@@ -689,11 +687,10 @@ export default function TelegramAndSecurityPanel({
 
           {feedback && (
             <div
-              className={`flex items-start gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
-                feedback.ok
-                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                  : 'border-red-200 bg-red-50 text-red-700'
-              }`}
+              className={`flex items-start gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${feedback.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-red-200 bg-red-50 text-red-700'
+                }`}
             >
               {feedback.ok ? <Check className="mt-0.5 h-4 w-4 shrink-0" /> : <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />}
               <span>{feedback.text}</span>
@@ -767,11 +764,10 @@ export default function TelegramAndSecurityPanel({
                     <button
                       type="button"
                       onClick={() => handleToggleSubscriber(sub)}
-                      className={`rounded-lg px-2.5 py-1 text-[10px] font-bold ${
-                        sub.active
-                          ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
-                          : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
-                      }`}
+                      className={`rounded-lg px-2.5 py-1 text-[10px] font-bold ${sub.active
+                        ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200'
+                        : 'bg-slate-200 text-slate-600 hover:bg-slate-300'
+                        }`}
                     >
                       {sub.active ? 'Aktif' : 'Nonaktif'}
                     </button>
@@ -802,11 +798,10 @@ export default function TelegramAndSecurityPanel({
               securityLogs.map((s) => (
                 <div
                   key={s.id}
-                  className={`rounded-2xl border p-3 text-xs ${
-                    s.event_type === 'GPS_VERIFIED'
-                      ? 'border-emerald-200 bg-emerald-50/40'
-                      : 'border-red-200 bg-red-50/50'
-                  }`}
+                  className={`rounded-2xl border p-3 text-xs ${s.event_type === 'GPS_VERIFIED'
+                    ? 'border-emerald-200 bg-emerald-50/40'
+                    : 'border-red-200 bg-red-50/50'
+                    }`}
                 >
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1.5 font-extrabold">

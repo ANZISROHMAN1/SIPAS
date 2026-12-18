@@ -109,7 +109,7 @@ export function initSchema() {
     CREATE TABLE IF NOT EXISTS telegram_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       recipient_role TEXT NOT NULL CHECK(recipient_role IN ('TIM_OM', 'KORLAP')),
-      event_type TEXT NOT NULL CHECK(event_type IN ('ANOMALI_PATROLI', 'LAPOR_DARURAT', 'SLOT_TERLEWAT', 'REMINDER_SLA', 'REMINDER_TEMUAN', 'UPDATE_OM')),
+      event_type TEXT NOT NULL CHECK(event_type IN ('PATROLI_SELESAI', 'ANOMALI_PATROLI', 'LAPOR_DARURAT', 'SLOT_TERLEWAT', 'REMINDER_SLA', 'REMINDER_TEMUAN', 'UPDATE_OM')),
       sto_id INTEGER REFERENCES stos(id) ON DELETE SET NULL,
       slot_id INTEGER REFERENCES patrol_slots(id) ON DELETE SET NULL,
       finding_id INTEGER REFERENCES findings(id) ON DELETE SET NULL,
@@ -165,13 +165,13 @@ export function initSchema() {
   const tgMeta = db
     .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'telegram_logs'")
     .get();
-  if (tgMeta?.sql && !tgMeta.sql.includes('REMINDER_TEMUAN')) {
+  if (tgMeta?.sql && (!tgMeta.sql.includes('REMINDER_TEMUAN') || !tgMeta.sql.includes('PATROLI_SELESAI'))) {
     db.exec(`
       PRAGMA foreign_keys = OFF;
       CREATE TABLE telegram_logs_new (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         recipient_role TEXT NOT NULL CHECK(recipient_role IN ('TIM_OM', 'KORLAP')),
-        event_type TEXT NOT NULL CHECK(event_type IN ('ANOMALI_PATROLI', 'LAPOR_DARURAT', 'SLOT_TERLEWAT', 'REMINDER_SLA', 'REMINDER_TEMUAN', 'UPDATE_OM')),
+        event_type TEXT NOT NULL CHECK(event_type IN ('PATROLI_SELESAI', 'ANOMALI_PATROLI', 'LAPOR_DARURAT', 'SLOT_TERLEWAT', 'REMINDER_SLA', 'REMINDER_TEMUAN', 'UPDATE_OM')),
         sto_id INTEGER REFERENCES stos(id) ON DELETE SET NULL,
         slot_id INTEGER REFERENCES patrol_slots(id) ON DELETE SET NULL,
         finding_id INTEGER REFERENCES findings(id) ON DELETE SET NULL,

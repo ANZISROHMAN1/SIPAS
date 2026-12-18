@@ -56,3 +56,7 @@ export function getRemainingInfo(deadlineIso, nowMs = Date.now(), openedIso = nu
     minutesLeft: mins,
   };
 }
+
+export function formatTelegramPreviewText(text) {
+  return String(text || '').replace(/\[([^\]\n]+)\]\(tg:\/\/user\?id=\d+\)/g, '@$1');
+}

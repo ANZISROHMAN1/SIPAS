@@ -1218,6 +1218,7 @@ export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs
     const tIdx = (n) => tH.indexOf(n);
     const validRoles = new Set(['TIM_OM', 'KORLAP']);
     const validEvents = new Set([
+      'PATROLI_SELESAI',
       'ANOMALI_PATROLI',
       'LAPOR_DARURAT',
       'SLOT_TERLEWAT',

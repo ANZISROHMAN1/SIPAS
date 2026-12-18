@@ -27,6 +27,24 @@ function escapeHtml(value) {
     .replace(/>/g, '&gt;');
 }
 
+function markdownToSafeTelegramHtml(raw) {
+  const links = [];
+  let safe = String(raw ?? '').replace(
+    /\[([^\]\n]+)\]\((tg:\/\/user\?id=\d+)\)/g,
+    (_m, label, url) => {
+      const token = `SIPASTGLINKTOKEN${links.length}END`;
+      links.push(`<a href="${url}">${escapeHtml(label)}</a>`);
+      return token;
+    }
+  );
+  safe = escapeHtml(safe);
+  safe = safe.replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+  links.forEach((htmlLink, idx) => {
+    safe = safe.replace(`SIPASTGLINKTOKEN${idx}END`, htmlLink);
+  });
+  return safe;
+}
+
 export function parseChatIdList(raw) {
   const seen = new Set();
   const list = [];
@@ -144,21 +162,72 @@ export async function sendTelegramText({
   parseMode = 'Markdown',
   replyMarkup = null,
 }) {
+  const effectiveMode = parseMode === 'Markdown' ? 'HTML' : parseMode;
+  const effectiveText = parseMode === 'Markdown' ? markdownToSafeTelegramHtml(text) : text;
   const payload = {
     chat_id: chatId,
-    text,
-    ...(parseMode ? { parse_mode: parseMode } : {}),
+    text: effectiveText,
+    ...(effectiveMode ? { parse_mode: effectiveMode } : {}),
     ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
   };
   let res = await callTelegramApi(botToken, 'sendMessage', payload);
-  if (!res.ok && parseMode && /can't parse entities/i.test(res.description || '')) {
+  if (!res.ok && effectiveMode && /can't parse entities/i.test(res.description || '')) {
     res = await callTelegramApi(botToken, 'sendMessage', {
       chat_id: chatId,
-      text,
+      text: String(text || '').replace(/\[([^\]\n]+)\]\(tg:\/\/user\?id=\d+\)/g, '@$1'),
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
   }
   return res;
+}
+
+export function formatKorlapMention(korlapName = '', role = 'KORLAP') {
+  const rawName = String(korlapName || '').trim();
+  const baseLabel = rawName || 'Korlap Area';
+
+  if (/@[A-Za-z0-9_]{3,}/.test(baseLabel)) {
+    return baseLabel;
+  }
+
+  const subs = db
+    .prepare(
+      'SELECT chat_id, chat_type, display_name, username FROM bot_subscribers WHERE active = 1 ORDER BY last_seen_at DESC'
+    )
+    .all();
+
+  const lowerName = baseLabel.toLowerCase();
+  const matchedByName = rawName
+    ? subs.find((s) => s.display_name && s.display_name.toLowerCase().includes(lowerName))
+    : null;
+  if (matchedByName) {
+    const cleanUser = String(matchedByName.username || '').replace(/^@/, '').trim();
+    if (cleanUser) {
+      return `${baseLabel} (@${cleanUser})`;
+    }
+    if (/^\d+$/.test(String(matchedByName.chat_id))) {
+      return `[${baseLabel}](tg://user?id=${matchedByName.chat_id})`;
+    }
+  }
+
+  const korlapIds = getTargetChatIdsForRole(role);
+  const tags = [];
+  for (const cid of korlapIds) {
+    const sub = subs.find((s) => String(s.chat_id) === String(cid));
+    const cleanUser = String(sub?.username || '').replace(/^@/, '').trim();
+    if (cleanUser) {
+      tags.push(`@${cleanUser}`);
+    } else if (/^\d+$/.test(String(cid))) {
+      tags.push(`[${sub?.display_name || baseLabel}](tg://user?id=${cid})`);
+    }
+  }
+
+  if (tags.length > 0) {
+    const uniqueTags = [...new Set(tags)];
+    if (uniqueTags[0].startsWith('[')) return uniqueTags.join(', ');
+    return `${baseLabel} (${uniqueTags.join(', ')})`;
+  }
+
+  return baseLabel;
 }
 
 export function getTargetChatIdsForRole(recipientRole, excludeChatIds = []) {

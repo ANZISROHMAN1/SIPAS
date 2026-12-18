@@ -495,13 +495,18 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700">Korlap Penanggung Jawab</label>
+                  <label className="block text-[11px] font-bold text-slate-700">
+                    Korlap Penanggung Jawab &amp; @Telegram
+                  </label>
                   <input
-                    placeholder="Nama Korlap"
+                    placeholder="Contoh: Budi (@budi_korlap)"
                     value={newSto.korlap_name}
                     onChange={(e) => setNewSto({ ...newSto, korlap_name: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
                   />
+                  <p className="mt-0.5 text-[10px] text-slate-500">
+                    Cantumkan <code>@username</code> Telegram agar otomatis di-tag saat petugas submit.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700">Pola Shift</label>
@@ -605,8 +610,9 @@ export default function MasterStoPanel({ stos, points, settings = {}, onRefresh 
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-700">Korlap</label>
+                  <label className="block text-[11px] font-bold text-slate-700">Korlap &amp; @Telegram</label>
                   <input
+                    placeholder="Contoh: Budi (@budi_korlap)"
                     value={editingSto.korlap_name}
                     onChange={(e) => setEditingSto({ ...editingSto, korlap_name: e.target.value })}
                     className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"

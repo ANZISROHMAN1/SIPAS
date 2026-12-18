@@ -185,6 +185,31 @@ function getTargetChatIds_(ss, explicitRaw, role) {
   return result;
 }
 
+function escapeTelegramHtml_(raw) {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function markdownToTelegramHtml_(raw) {
+  const links = [];
+  let safe = String(raw || '').replace(
+    /\[([^\]\n]+)\]\((tg:\/\/user\?id=\d+)\)/g,
+    function (_m, label, url) {
+      const token = 'SIPASTGLINKTOKEN' + links.length + 'END';
+      links.push('<a href="' + url + '">' + escapeTelegramHtml_(label) + '</a>');
+      return token;
+    }
+  );
+  safe = escapeTelegramHtml_(safe);
+  safe = safe.replace(/\*([^*\n]+)\*/g, '<b>$1</b>');
+  for (let i = 0; i < links.length; i++) {
+    safe = safe.replace('SIPASTGLINKTOKEN' + i + 'END', links[i]);
+  }
+  return safe;
+}
+
 function sendTelegramApi_(botToken, chatId, text) {
   if (!botToken || !chatId) {
     return {
@@ -202,8 +227,8 @@ function sendTelegramApi_(botToken, chatId, text) {
       muteHttpExceptions: true,
       payload: JSON.stringify({
         chat_id: String(chatId).trim(),
-        text: text,
-        parse_mode: 'Markdown',
+        text: markdownToTelegramHtml_(text),
+        parse_mode: 'HTML',
       }),
     });
     const code = res.getResponseCode();
@@ -644,7 +669,7 @@ function processRemindersInsideLock_(ss) {
           const msg =
             '⚠️ *SLOT PATROLI TERLEWAT — INFO KORLAP*\n' +
             'STO: ' + stoCode + ' (' + stoName + ')\n' +
-            'Slot: ' + slotLabel + '\n' +
+            'Slot: #' + slotId + ' • ' + slotLabel + '\n' +
             'Petugas: ' + officer + '\n' +
             'Batas SLA: ' + formatWibAppsScript_(new Date(deadlineMs)) + '\n' +
             'Status: Tidak submit dalam 1 jam (Reminder terkirim: ' + remCount + '/2).';
@@ -677,8 +702,9 @@ function processRemindersInsideLock_(ss) {
           const msg =
             '⏰ *REMINDER 2/2 (TERAKHIR) PATROLI STO*\n' +
             'STO: ' + stoCode + ' (' + stoName + ')\n' +
-            'Slot: ' + slotLabel + '\n' +
+            'Slot: #' + slotId + ' • ' + slotLabel + '\n' +
             'Petugas: ' + officer + '\n' +
+            'Batas SLA: ' + formatWibAppsScript_(new Date(deadlineMs)) + '\n' +
             'Sisa waktu SLA: ±' + remaining + ' menit sebelum slot ditandai TERLEWAT.';
           const sendRes = broadcastTelegramApi_(ss, botToken, korlapChatId || omChatId, 'KORLAP', msg, null);
           if (sendRes.authError) {
@@ -712,8 +738,9 @@ function processRemindersInsideLock_(ss) {
           const msg =
             '🔔 *REMINDER 1/2 PATROLI STO*\n' +
             'STO: ' + stoCode + ' (' + stoName + ')\n' +
-            'Slot: ' + slotLabel + '\n' +
+            'Slot: #' + slotId + ' • ' + slotLabel + '\n' +
             'Petugas: ' + officer + '\n' +
+            'Batas SLA: ' + formatWibAppsScript_(new Date(deadlineMs)) + '\n' +
             'Sisa waktu SLA: ±' + remaining + ' menit.';
           const sendRes = broadcastTelegramApi_(ss, botToken, korlapChatId || omChatId, 'KORLAP', msg, null);
           if (sendRes.authError) {
