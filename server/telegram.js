@@ -636,8 +636,19 @@ export function buildTelegramReply(message, { forceCmd = '' } = {}) {
   return null;
 }
 
+export async function answerTelegramCallback(botToken, callbackQueryId, text = '') {
+  if (!botToken || !callbackQueryId) return { ok: false };
+  return callTelegramApi(botToken, 'answerCallbackQuery', {
+    callback_query_id: callbackQueryId,
+    ...(text ? { text } : {}),
+  });
+}
+
 /** Handle incoming Telegram Webhook / Polling updates (messages + inline callback buttons). */
-export async function handleTelegramUpdate(update, { dryRun = false } = {}) {
+export async function handleTelegramUpdate(
+  update,
+  { dryRun = false, skipAnswerCallback = false } = {}
+) {
   const cfg = getTelegramConfig();
 
   if (update?.callback_query) {
@@ -674,8 +685,7 @@ export async function handleTelegramUpdate(update, { dryRun = false } = {}) {
         reason: 'Bot Token belum diisi',
       };
     }
-    const [, sendRes] = await Promise.all([
-      callTelegramApi(cfg.botToken, 'answerCallbackQuery', { callback_query_id: cq.id }),
+    const tasks = [
       sendTelegramText({
         botToken: cfg.botToken,
         chatId: chat.id,
@@ -683,7 +693,12 @@ export async function handleTelegramUpdate(update, { dryRun = false } = {}) {
         parseMode: 'HTML',
         replyMarkup: reply.replyMarkup,
       }),
-    ]);
+    ];
+    if (!skipAnswerCallback) {
+      tasks.unshift(answerTelegramCallback(cfg.botToken, cq.id));
+    }
+    const results = await Promise.all(tasks);
+    const sendRes = results[results.length - 1];
     return {
       handled: true,
       chatId: chat.id,

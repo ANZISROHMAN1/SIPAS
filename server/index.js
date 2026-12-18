@@ -3,8 +3,17 @@ import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
 import { db, initSchema, seedInitialData, ensureDefaultPointsForSto } from './db.js';
-import { IS_VERCEL, UPLOADS_DIR, ensureDirectories, validateGpsReading, saveBase64Photo, formatWibTime } from './utils.js';
 import {
+  IS_VERCEL,
+  UPLOADS_DIR,
+  ensureDirectories,
+  validateGpsReading,
+  saveBase64Photo,
+  formatWibTime,
+  runInVercelBackground,
+} from './utils.js';
+import {
+  answerTelegramCallback,
   broadcastLiveSummaryToTelegram,
   dispatchTelegramNotification,
   getPublicTelegramStatus,
@@ -23,6 +32,8 @@ import {
   pullMasterFromGoogleSheet,
   flushOrQueueSheetSync,
   ensureHydratedFromGoogleSheet,
+  isSheetHydrationReady,
+  scheduleBackgroundSheetRefresh,
   extractSpreadsheetId,
   testAppsScriptWebhook,
   checkAppsScriptBridgeStatus,
@@ -40,13 +51,7 @@ app.use(express.json({ limit: '25mb' }));
 app.use('/uploads', express.static(UPLOADS_DIR));
 
 app.use('/api', async (req, _res, next) => {
-  if (req.path === '/health') return next();
-  if (req.path === '/telegram/webhook' && req.method === 'POST') {
-    if (webhookUpdateNeedsDbHydration(req.body)) {
-      await ensureHydratedFromGoogleSheet({ refreshIfStale: true, maxAgeMs: 15000 });
-    }
-    return next();
-  }
+  if (req.path === '/health' || req.path === '/telegram/webhook') return next();
   await ensureHydratedFromGoogleSheet();
   next();
 });
@@ -154,7 +159,17 @@ function ensureActiveScheduledShiftsForToday(now = new Date()) {
   return openedAny;
 }
 
-export async function sweepSlaAndReminders() {
+let activeSweepPromise = null;
+
+export function sweepSlaAndReminders() {
+  if (activeSweepPromise) return activeSweepPromise;
+  activeSweepPromise = runSweepSlaAndReminders().finally(() => {
+    activeSweepPromise = null;
+  });
+  return activeSweepPromise;
+}
+
+async function runSweepSlaAndReminders() {
   const now = new Date();
   const nowIso = now.toISOString();
   const rem1Mins = getSettingNumber('reminder_1_minutes', 30);
@@ -256,7 +271,7 @@ export async function sweepSlaAndReminders() {
   }
 
   if (changedTables.size > 0) {
-    await flushOrQueueSheetSync([...changedTables]);
+    await flushOrQueueSheetSync([...changedTables], { forceAwait: true });
   }
   return { changedTables: [...changedTables] };
 }
@@ -435,7 +450,7 @@ function buildDashboardPayload() {
 
 app.get('/api/dashboard', async (_req, res) => {
   if (IS_VERCEL) {
-    await ensureHydratedFromGoogleSheet({ refreshIfStale: true, maxAgeMs: 60000 }).catch(() => {});
+    scheduleBackgroundSheetRefresh({ maxAgeMs: 60000, skipDetails: true });
   }
   await sweepSlaAndReminders();
   res.json(buildDashboardPayload());
@@ -1320,16 +1335,39 @@ app.post('/api/telegram/webhook', async (req, res) => {
     return res.status(401).json({ ok: false, error: 'Secret token webhook tidak cocok' });
   }
   try {
-    if (webhookUpdateNeedsDbHydration(req.body)) {
-      await sweepSlaAndReminders().catch(() => {});
+    const dryRun = Boolean(req.body?.dryRun);
+    const callbackId = req.body?.callback_query?.id;
+    const cfg = !dryRun && callbackId ? getTelegramConfig() : null;
+    const ackPromise =
+      cfg?.botToken && callbackId
+        ? answerTelegramCallback(cfg.botToken, callbackId).catch(() => {})
+        : null;
+
+    const needsData = webhookUpdateNeedsDbHydration(req.body);
+    if (needsData && !dryRun && !isSheetHydrationReady()) {
+      await ensureHydratedFromGoogleSheet({ skipDetails: true });
     }
+
     const result = await handleTelegramUpdate(req.body, {
-      dryRun: Boolean(req.body?.dryRun),
+      dryRun,
+      skipAnswerCallback: Boolean(ackPromise),
     });
-    if (result.subscriberChanged && !req.body?.dryRun) {
-      await ensureHydratedFromGoogleSheet().catch(() => {});
-      await flushOrQueueSheetSync(['Bot_Subscribers']).catch(() => {});
+
+    if (!dryRun) {
+      if (result.subscriberChanged) {
+        const syncSubscribers = async () => {
+          await ensureHydratedFromGoogleSheet({ skipDetails: true }).catch(() => {});
+          await flushOrQueueSheetSync(['Bot_Subscribers'], { forceAwait: true }).catch(() => {});
+        };
+        if (!runInVercelBackground(syncSubscribers)) {
+          await flushOrQueueSheetSync(['Bot_Subscribers']).catch(() => {});
+        }
+      } else if (needsData) {
+        scheduleBackgroundSheetRefresh({ maxAgeMs: 30000, skipDetails: true });
+      }
     }
+
+    if (ackPromise) await ackPromise;
     res.json({ ok: true, ...result });
   } catch (err) {
     res.status(200).json({ ok: false, error: err.message });

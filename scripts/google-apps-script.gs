@@ -797,6 +797,20 @@ function doGet(e) {
     });
   }
 
+  if (action === 'pullLite') {
+    return jsonResponse({
+      ok: true,
+      masterRows: readSheetValues_(ss, 'Master_STO'),
+      pointRows: readSheetValues_(ss, 'Titik_Referensi'),
+      slotRows: readSheetValues_(ss, 'Patrol_Slots'),
+      findingRows: readSheetValues_(ss, 'Temuan_OM'),
+      telegramLogRows: readSheetValues_(ss, 'Log_Telegram'),
+      securityLogRows: readSheetValues_(ss, 'Log_Keamanan'),
+      subscriberRows: readSheetValues_(ss, 'Bot_Subscribers'),
+      timestamp: new Date().toISOString(),
+    });
+  }
+
   if (action === 'pullAll') {
     return jsonResponse({
       ok: true,

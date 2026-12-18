@@ -93,3 +93,17 @@ export function formatWibTime(isoString = new Date().toISOString()) {
     timeZone: 'Asia/Jakarta',
   }).format(new Date(isoString)) + ' WIB';
 }
+
+export function runInVercelBackground(task) {
+  try {
+    const reqCtx = globalThis[Symbol.for('@vercel/request-context')];
+    const ctx = typeof reqCtx?.get === 'function' ? reqCtx.get() : null;
+    const waitUntil = typeof ctx?.waitUntil === 'function' ? ctx.waitUntil.bind(ctx) : null;
+    if (!waitUntil) return false;
+    const promise = typeof task === 'function' ? task() : task;
+    waitUntil(Promise.resolve(promise).catch(() => {}));
+    return true;
+  } catch {
+    return false;
+  }
+}

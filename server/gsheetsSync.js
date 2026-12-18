@@ -4,7 +4,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { db, ensureDefaultPointsForSto } from './db.js';
-import { IS_VERCEL } from './utils.js';
+import { IS_VERCEL, runInVercelBackground } from './utils.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -491,16 +491,6 @@ export async function checkAppsScriptBridgeStatus() {
   }
 }
 
-function getVercelWaitUntil() {
-  try {
-    const reqCtx = globalThis[Symbol.for('@vercel/request-context')];
-    const ctx = typeof reqCtx?.get === 'function' ? reqCtx.get() : null;
-    return typeof ctx?.waitUntil === 'function' ? ctx.waitUntil.bind(ctx) : null;
-  } catch {
-    return null;
-  }
-}
-
 export async function syncAllToGoogleSheet(tableNames = null) {
   if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') {
     return { ok: true, mode: 'SKIPPED_IN_TEST' };
@@ -590,16 +580,14 @@ export function queueSheetSync(tableNames = null) {
   }, 600);
 }
 
-export async function flushOrQueueSheetSync(tableNames = null) {
+export async function flushOrQueueSheetSync(tableNames = null, { forceAwait = false } = {}) {
   if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') return;
   if (IS_VERCEL) {
     const runSync = () =>
       syncAllToGoogleSheet(tableNames).catch((err) => {
         console.warn('Vercel Google Sheet sync warning:', err.message);
       });
-    const waitUntil = getVercelWaitUntil();
-    if (waitUntil) {
-      waitUntil(runSync());
+    if (!forceAwait && runInVercelBackground(runSync)) {
       return;
     }
     await runSync();
@@ -612,7 +600,26 @@ let hydrationDone = false;
 let hydrationPromise = null;
 let lastHydratedAtMs = 0;
 
-export async function ensureHydratedFromGoogleSheet({ refreshIfStale = false, maxAgeMs = 15000 } = {}) {
+export function isSheetHydrationReady() {
+  if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') return true;
+  if (!IS_VERCEL && process.env.SIPAS_HYDRATE_ON_START !== '1') return true;
+  if (!hydrationDone) return false;
+  return db.prepare('SELECT COUNT(*) AS c FROM stos').get().c > 0;
+}
+
+export function scheduleBackgroundSheetRefresh({ maxAgeMs = 30000, skipDetails = true } = {}) {
+  if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1' || !IS_VERCEL) return false;
+  if (hydrationPromise || Date.now() - lastHydratedAtMs < maxAgeMs) return false;
+  return runInVercelBackground(() =>
+    ensureHydratedFromGoogleSheet({ refreshIfStale: true, maxAgeMs, skipDetails })
+  );
+}
+
+export async function ensureHydratedFromGoogleSheet({
+  refreshIfStale = false,
+  maxAgeMs = 15000,
+  skipDetails = false,
+} = {}) {
   if (process.env.SIPAS_DISABLE_GSHEET_SYNC === '1') return;
   if (!IS_VERCEL && process.env.SIPAS_HYDRATE_ON_START !== '1') return;
   const stoCount = db.prepare('SELECT COUNT(*) AS c FROM stos').get().c;
@@ -622,7 +629,7 @@ export async function ensureHydratedFromGoogleSheet({ refreshIfStale = false, ma
   if (!hydrationPromise) {
     hydrationPromise = (async () => {
       try {
-        await pullMasterFromGoogleSheet();
+        await pullMasterFromGoogleSheet({ skipDetails });
         lastHydratedAtMs = Date.now();
       } catch (err) {
         console.warn('Cold-start Google Sheet hydration note:', err.message);
@@ -718,7 +725,23 @@ async function tryFetchSecondarySheetRows(spreadsheetId, sheetName) {
   }
 }
 
-export async function pullMasterFromGoogleSheet() {
+async function fetchAppsScriptActionJson(url, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { method: 'GET', redirect: 'follow', signal: controller.signal });
+    if (!res.ok) return null;
+    const text = await res.text();
+    const json = parseJsonOrExplainAppsScriptError(text);
+    return json?.ok && Array.isArray(json.masterRows) ? json : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function pullMasterFromGoogleSheet({ skipDetails = false, timeoutMs = 8000 } = {}) {
   const settings = getSettings();
   const spreadsheetId = extractSpreadsheetId(settings.gsheet_spreadsheet_id);
   const webhookUrl = (settings.gsheet_webhook_url || '').trim();
@@ -736,29 +759,25 @@ export async function pullMasterFromGoogleSheet() {
   if (webhookUrl) {
     const sep = webhookUrl.includes('?') ? '&' : '?';
     let pulledAll = false;
-    try {
-      const allRes = await fetch(
-        `${webhookUrl}${sep}action=pullAll&spreadsheetId=${encodeURIComponent(spreadsheetId)}`,
-        { method: 'GET', redirect: 'follow' }
+    const actionsToTry = skipDetails ? ['pullLite', 'pullAll'] : ['pullAll'];
+    for (const act of actionsToTry) {
+      const allJson = await fetchAppsScriptActionJson(
+        `${webhookUrl}${sep}action=${act}&spreadsheetId=${encodeURIComponent(spreadsheetId)}`,
+        timeoutMs
       );
-      if (allRes.ok) {
-        const allText = await allRes.text();
-        const allJson = parseJsonOrExplainAppsScriptError(allText);
-        if (allJson?.ok && Array.isArray(allJson.masterRows)) {
-          stoRows = allJson.masterRows || [];
-          ptRows = allJson.pointRows || [];
-          slotRows = allJson.slotRows || [];
-          detailRows = allJson.detailRows || [];
-          findingRows = allJson.findingRows || [];
-          telegramLogRows = allJson.telegramLogRows || [];
-          securityLogRows = allJson.securityLogRows || [];
-          subscriberRows = allJson.subscriberRows || [];
-          sourceMode = 'APPS_SCRIPT_FULL';
-          pulledAll = true;
-        }
+      if (allJson) {
+        stoRows = allJson.masterRows || [];
+        ptRows = allJson.pointRows || [];
+        slotRows = allJson.slotRows || [];
+        detailRows = skipDetails ? [] : allJson.detailRows || [];
+        findingRows = allJson.findingRows || [];
+        telegramLogRows = allJson.telegramLogRows || [];
+        securityLogRows = allJson.securityLogRows || [];
+        subscriberRows = allJson.subscriberRows || [];
+        sourceMode = act === 'pullLite' ? 'APPS_SCRIPT_LITE' : 'APPS_SCRIPT_FULL';
+        pulledAll = true;
+        break;
       }
-    } catch {
-      // Fallback below to legacy pullMaster + CSV
     }
 
     if (!pulledAll) {
@@ -775,7 +794,7 @@ export async function pullMasterFromGoogleSheet() {
 
       const [sRows, dRows, fRows, tRows, secRows, subRows] = await Promise.all([
         tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
-        tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
+        skipDetails ? Promise.resolve([]) : tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Temuan_OM'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
         tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
@@ -793,7 +812,7 @@ export async function pullMasterFromGoogleSheet() {
     const [pRows, sRows, dRows, fRows, tRows, secRows, subRows] = await Promise.all([
       tryFetchSecondarySheetRows(spreadsheetId, 'Titik_Referensi'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Patrol_Slots'),
-      tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
+      skipDetails ? Promise.resolve([]) : tryFetchSecondarySheetRows(spreadsheetId, 'Detail_Patroli'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Temuan_OM'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Log_Telegram'),
       tryFetchSecondarySheetRows(spreadsheetId, 'Log_Keamanan'),
